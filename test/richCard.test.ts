@@ -7,6 +7,7 @@ import type { Container } from "../src/bot/container.ts";
 import {
   buildNowPlayingCardResult,
   buildRichNowPlayingResult,
+  hashPhrase,
   inlineRichSenders,
   isCardResultId,
   isRichResultId,
@@ -141,6 +142,56 @@ test("npr: id — round-trip, user-изоляция, isCardResultId не зат�
 
 test("npr: id — id трека с двоеточием (album track) парсится", () => {
   assert.deepEqual(parseRichResultId("npr:5:123:456:7"), { userId: 5, trackId: "123:456", sec: 7 });
+  assert.deepEqual(parseRichResultId("npr:5:123:456:7:q9"), { userId: 5, trackId: "123:456", sec: 7, quote: 9 });
+});
+
+test("npr: id с цитатой — суффикс :q<хэш>, свой слот стэша с lyricPhrase, подпись «цитата + трек»", () => {
+  const { container } = mkContainer();
+  const plain = buildRichNowPlayingResult(container, mkTrack(777), { progress_ms: 0 }, { id: 1 }, true);
+  const quoted = buildRichNowPlayingResult(
+    container,
+    mkTrack(777),
+    { progress_ms: 0 },
+    { id: 1 },
+    true,
+    "  ла ла ",
+  ) as {
+    id: string;
+    input_message_content: { message_text: string };
+  };
+  assert.equal(plain.id, "npr:1:777:0");
+  assert.equal(quoted.id, `npr:1:777:0:q${Math.abs(hashPhrase("ла ла"))}`);
+  assert.deepEqual(parseRichResultId(quoted.id), {
+    userId: 1,
+    trackId: "777",
+    sec: 0,
+    quote: Math.abs(hashPhrase("ла ла")),
+  });
+  assert.equal(peekCardPending(quoted.id)?.lyricPhrase, "ла ла");
+  assert.equal(peekCardPending(plain.id)?.lyricPhrase, undefined, "обычный результат той же фразой не испорчен");
+  assert.match(quoted.input_message_content.message_text, /цитат/);
+});
+
+test("длительность карточки — из каталога; снапшот Ynison только если в каталоге пусто", () => {
+  const { container } = mkContainer();
+  const lagging = buildNowPlayingCardResult(
+    container,
+    { ...mkTrack(777), durationMs: 200000 },
+    { duration_ms: 3000 },
+    {
+      id: 1,
+    },
+  ) as { id: string };
+  assert.equal(peekCardPending(lagging.id)?.durationMs, 200000);
+  const noCatalog = buildRichNowPlayingResult(
+    container,
+    mkTrack(777),
+    { progress_ms: 0, duration_ms: 180000 },
+    {
+      id: 1,
+    },
+  ) as { id: string };
+  assert.equal(peekCardPending(noCatalog.id)?.durationMs, 180000);
 });
 
 test("parseRichResultId — мусор отвергается", () => {
@@ -193,6 +244,56 @@ test("inlineRichSenders — fallback: карточка → photo; только �
   assert.equal((calls[1]!.params.media as { type: string; media: string }).type, "audio");
   assert.equal((calls[1]!.params.media as { media: string }).media, "FID");
   assert.ok((calls[1]!.params.media as { caption?: string }).caption);
+});
+
+test("inlineRichSenders — fallback «цитата + трек» без rich: трек с цитатой в подписи вместо карточки; layout «ничего» — без клавиатуры", async () => {
+  const { bot, calls } = mkBot();
+  const s = inlineRichSenders(bot, "IM", {
+    trackId: "777",
+    trackLayout: "none",
+    cardLayout: "button",
+    botUsername: "b",
+    quote: "ла ла",
+  });
+  await s.fallback({ cardFileId: "CARD", audio });
+  const { media, ...rest } = calls[0]!.params;
+  assert.equal((media as { type: string; media: string }).type, "audio");
+  assert.equal((media as { media: string }).media, "FID");
+  assert.ok(JSON.stringify(media).includes("ла ла"));
+  assert.equal("reply_markup" in rest, false, "track_layout «ничего» соблюдён и в фолбэке");
+});
+
+test("inlineRichSenders — fallback только трек: layout «текст» → подпись с качеством, без клавиатуры", async () => {
+  const { bot, calls } = mkBot();
+  const s = inlineRichSenders(bot, "IM", {
+    trackId: "777",
+    trackLayout: "text",
+    cardLayout: "button",
+    botUsername: "b",
+  });
+  await s.fallback({ cardFileId: null, audio: { ...audio, degraded: true, codec: "mp3", bitrateKbps: 320 } });
+  const { media, ...rest } = calls[0]!.params;
+  assert.ok((media as { caption?: unknown }).caption);
+  assert.equal("reply_markup" in rest, false);
+});
+
+test("resolveRichCard — карточка есть, трек не скачался: карточка уходит + «загрузить снова» под ней", async () => {
+  const { container } = mkContainer();
+  const { bot, calls } = mkBot();
+  const r = buildRichNowPlayingResult(container, mkTrack(777), { progress_ms: 0 }, { id: 1 }) as { id: string };
+  const res = await resolveRichCard(bot, container, r.id, "IM", async () => null);
+  assert.equal(res, "fallback");
+  assert.equal(calls.filter((c) => c.method === "editMessageMedia").length, 1, "карточка отправлена");
+  const kb = calls.find((c) => c.method === "editMessageReplyMarkup")!;
+  assert.ok(JSON.stringify(kb.params.reply_markup).includes("load:777"), "пользователь выбрал трек — даём его достать");
+});
+
+test("renderAndSwapCard — стэш вытеснен, трек альбомный (123:456): «загрузить снова» с целым trackId", async () => {
+  const { container } = mkContainer();
+  const { bot, calls } = mkBot();
+  await renderAndSwapCard(bot, container, "npc:1:123:456:7", "IM");
+  const kb = calls.find((c) => c.method === "editMessageReplyMarkup")!;
+  assert.ok(JSON.stringify(kb.params.reply_markup).includes("load:123:456"));
 });
 
 // --- resolveRichCard ---

@@ -152,8 +152,10 @@ export const FINDING_TRACK = "⏳ ищу трек…";
 export const TOAST_FINDING_PLAYING = "ищу, что играет…";
 export const TOAST_DRAWING_CARD = "рисую карточку…";
 export const DOWNLOADING_STATUS = "⬇️ качаю…";
-export const DELIVERY_UNKNOWN = "⚠️ не вышло подтвердить отправку — проверь чат и повтори, если трека нет";
-export const DELIVERY_PARTIAL = "❌ карточка пришла, а трек — нет — попробуй ещё раз";
+/** не вышло подтвердить отправку — ошибка. */
+export const DELIVERY_UNKNOWN = "❌ не вышло подтвердить отправку — проверь чат и повтори, если трека нет";
+/** карточка пришла, трек нет — частичный успех (⚠️), не ошибка. */
+export const DELIVERY_PARTIAL = "⚠️ карточка пришла, а трек — нет — попробуй ещё раз";
 export const TRACK_UNSUPPORTED = "❌ этот трек не поддерживается — он не из каталога";
 
 /** «⚠️ превосходное недоступно — отдаю оптимальное»: rich, чат и подпись. */
@@ -217,6 +219,8 @@ export const CB_UNLIKED = "убрал лайк";
 
 export const CARD_RESULT = { label: "оформить карточкой", placeholder: "готовлю карточку…" };
 export const RICH_RESULT = { label: "карточка + трек", placeholder: "готовлю карточку и трек…" };
+/** поиск по цитате: цитата + карточка с текстом + трек одним сообщением. */
+export const RICH_QUOTE_RESULT = { label: "цитата + трек", placeholder: "готовлю цитату, карточку и трек…" };
 export const LYRICS_RESULT = { label: "карточка с текстом", placeholder: "готовлю карточку с текстом…" };
 
 export function cardCaptionText(trackUrl: string, artist: string, title: string): FormatResult {
@@ -394,7 +398,7 @@ ${bold("карточка + трек")}: ${bold(onOffLabel(richCardOn(s)))}
 ${italic(
   "rich-оформление — меню, статусы и кнопки новым видом сообщений. выключи, если твой клиент их не умеет: всё останется на месте, только по-старому",
 )}
-${italic("карточка + трек — в поиске появится вариант «карточка + трек». в личке пришлю их вместе, а если не выйдет — отдельно")}`;
+${italic("карточка + трек — в поиске и «недавнем» перед каждым треком появится вариант «карточка + трек», а по цитате — «цитата + трек». в личке пришлю их вместе, а если не выйдет — отдельно")}`;
 
 export const cardAspectPickText = (): FormatResult => format`${bold("соотношение сторон")}
 

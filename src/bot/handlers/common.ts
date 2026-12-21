@@ -255,7 +255,7 @@ async function sendCurrentTrackLocked(
     user,
     card: {
       progressMs: current?.progress_ms ?? 0,
-      durationMs: current?.duration_ms ?? 0,
+      durationMs: trackDurationMs(track, current?.duration_ms ?? 0),
       paused: Boolean(current?.paused),
     },
     container,

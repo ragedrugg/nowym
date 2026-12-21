@@ -47,31 +47,6 @@ export async function safeEditApi(bot: ApiBot, target: EditTarget, text: Text, m
   }
 }
 
-/** как safeEditApi, но при неудачном edit шлёт НОВОЕ сообщение. Для отложенных
- * колбэков (device-flow): anchor может быть удалён за минуты ожидания, и тогда
- * edit молча терялся бы — юзер не узнал бы результат. */
-export async function editOrSend(
-  bot: ApiBot,
-  anchor: { chatId: number; messageId: number },
-  text: Text,
-  markup?: Markup,
-): Promise<void> {
-  try {
-    await bot.api.editMessageText({
-      chat_id: anchor.chatId,
-      message_id: anchor.messageId,
-      text,
-      ...markupParam(markup),
-    } as never);
-  } catch {
-    try {
-      await bot.api.sendMessage({ chat_id: anchor.chatId, text, ...markupParam(markup) } as never);
-    } catch (e) {
-      log.warning(`не вышло уведомить ${anchor.chatId}: ${e}`);
-    }
-  }
-}
-
 /** editMessageMedia; глотает «not modified», прочие ошибки пробрасывает наверх
  * (вызывающий уже логирует их в своём catch). */
 export async function safeEditMedia(bot: ApiBot, target: EditTarget, media: unknown, markup?: Markup): Promise<void> {
@@ -79,7 +54,7 @@ export async function safeEditMedia(bot: ApiBot, target: EditTarget, media: unkn
     await bot.api.editMessageMedia({ ...targetParams(target), media, ...markupParam(markup) } as never);
   } catch (e) {
     if (isBenign(e)) {
-      log.info("[safeEditMedia] уже актуально (not modified)");
+      log.info(`[safeEditMedia] ожидаемая гонка: ${e}`);
       return;
     }
     throw e;

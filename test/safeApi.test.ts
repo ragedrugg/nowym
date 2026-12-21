@@ -1,7 +1,7 @@
-/** safeApi — единые безопасные обёртки над bot.api (дедуп safeEdit/say/editOrSend). */
+/** safeApi — единые безопасные обёртки над bot.api (дедуп safeEdit/say). */
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { editOrSend, safeAnswerCb, safeEditApi, safeEditMedia, safeSetReplyMarkup, say } from "../src/bot/safeApi.ts";
+import { safeAnswerCb, safeEditApi, safeEditMedia, safeSetReplyMarkup, say } from "../src/bot/safeApi.ts";
 import type { ApiBot as Bot } from "../src/bot/types.ts";
 
 type Call = { method: string; params: unknown };
@@ -38,15 +38,6 @@ test("safeEditApi: не бросает и на прочих ошибках (best
   const { bot } = stubBot({ editMessageText: new Error("boom") });
   await safeEditApi(bot, { inlineMessageId: "abc" }, "x");
   assert.ok(true);
-});
-
-test("editOrSend: при провале edit шлёт новое сообщение", async () => {
-  const { bot, calls } = stubBot({ editMessageText: new Error("message to edit not found") });
-  await editOrSend(bot, { chatId: 1, messageId: 2 }, "hi");
-  assert.deepEqual(
-    calls.map((c) => c.method),
-    ["editMessageText", "sendMessage"],
-  );
 });
 
 test("safeEditMedia: глотает 'not modified'", async () => {

@@ -50,6 +50,14 @@ export async function startUpload(
   notFoundText: FormatResult,
   fetch: (yandex: YandexClient) => Promise<AlbumData | null>,
 ): Promise<void> {
+  // сначала токен (чтение, без побочных эффектов): незалогиненный не должен тратить
+  // попытку лимита ради «войдите»
+  const token = await container.resolveToken(userId);
+  if (!token) {
+    await bot.api.sendMessage({ chat_id: chatId, text: LOGIN_FIRST });
+    return;
+  }
+
   const [allowed, retryAfter] = container.downloadLimiter.check(userId);
   if (!allowed) {
     await bot.api.sendMessage({
@@ -59,13 +67,7 @@ export async function startUpload(
     return;
   }
 
-  const token = await container.resolveToken(userId);
-  if (!token) {
-    await bot.api.sendMessage({ chat_id: chatId, text: LOGIN_FIRST });
-    return;
-  }
-
-  // слот занимаем до await'ов — иначе две выгрузки подряд устроят гонку active
+  // слот занимаем до остальных await'ов — иначе две выгрузки подряд устроят гонку active
   if (!container.albumService.tryBegin(userId)) {
     await bot.api.sendMessage({
       chat_id: chatId,
@@ -186,7 +188,6 @@ export function registerAlbums(bot: AppBot, container: Container): void {
       await ctx.answer({ text: CB_UPLOAD_BUSY, show_alert: true });
       return;
     }
-    await ctx.answer(CB_RETRYING).catch(() => {});
     const progressMsg = new ProgressMessage(bot, peeked.chatId, msgId);
     try {
       const token = await container.resolveToken(peeked.userId);
@@ -196,8 +197,17 @@ export function registerAlbums(bot: AppBot, container: Container): void {
       }
       const yandex = await container.getYandexService(token, peeked.userId);
       // После сетевых await повторно проверяем именно эту попытку. До tryBegin больше нет await.
-      if (service.peekRetry(peeked.chatId, msgId) !== peeked || service.isActive(peeked.userId)) return;
+      if (service.peekRetry(peeked.chatId, msgId) !== peeked) {
+        await ctx.answer({ text: CB_TOO_LATE, show_alert: true });
+        return;
+      }
+      if (service.isActive(peeked.userId)) {
+        await ctx.answer({ text: CB_UPLOAD_BUSY, show_alert: true });
+        return;
+      }
       service.popRetry(peeked.chatId, msgId);
+      // тост — только когда повтор точно начнётся: иначе «повторяю…» без действия
+      await ctx.answer(CB_RETRYING).catch(() => {});
       await service.retryFailed({ ...peeked, progressMsg, yandex });
     } catch (e) {
       log.warning(`[retry] user=${peeked.userId}: ${e}`);

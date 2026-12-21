@@ -405,7 +405,6 @@ export function buildMenuDialog(bot: ApiBot, container: Container): DialogDef {
       return { text: text(), keyboard: [...chunk(radio(s, opts).flat(), 2), [back(backTo)]] };
     };
 
-  const richIcon = iconFor("📨"); // 🧩 уже у «подпись и кнопки»
   const ld = (data: Record<string, unknown>): LoginData => data as LoginData;
 
   return {
@@ -554,8 +553,9 @@ export function buildMenuDialog(bot: ApiBot, container: Container): DialogDef {
       const cont = chrome("➡️", "▸", MENU_BTN.continueLogin, "success");
       return {
         text: l ? deviceFlowText(l) : format`${LOGIN_PREPARING}`,
+        // без ссылки подтверждения кнопке некуда вести («готовлю…») — не показываем
         keyboard: [
-          [{ ...cont, url: l?.verificationUrl ?? "https://music.yandex" }],
+          ...(l?.verificationUrl ? [[{ ...cont, url: l.verificationUrl }]] : []),
           [actBtn("❌", "✕", MENU_BTN.cancel, "cancel_login", onCancelLogin, "danger")],
         ],
       };

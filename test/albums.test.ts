@@ -422,10 +422,37 @@ test("D12: startUpload — лимит с retryAfter < 0.5 с показывае�
       },
     },
   } as unknown as Bot;
-  const container = { downloadLimiter: { check: () => [false, 0.3] } } as never;
+  const container = { downloadLimiter: { check: () => [false, 0.3] }, resolveToken: async () => "tok" } as never;
   await startUpload(bot, 1, 1, container, "альбом", "nf" as never, async () => null);
   assert.equal(sent.length, 1);
   assert.match(sent[0]!, /подожди 1 сек/);
+});
+
+test("startUpload — без токена лимит не спрашивают: сразу «войдите»", async () => {
+  const { startUpload } = await import("../src/bot/handlers/albums.ts");
+  const sent: string[] = [];
+  let limiterCalls = 0;
+  const bot = {
+    api: {
+      sendMessage: async (p: { text: unknown }) => {
+        sent.push(String(p.text));
+        return { message_id: 1 };
+      },
+    },
+  } as unknown as Bot;
+  const container = {
+    downloadLimiter: {
+      check: () => {
+        limiterCalls++;
+        return [true, 0];
+      },
+    },
+    resolveToken: async () => null,
+  } as never;
+  await startUpload(bot, 1, 1, container, "альбом", "nf" as never, async () => null);
+  assert.equal(limiterCalls, 0);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!, /войд/i);
 });
 
 test("повтор: одинаковый message_id в разных чатах не смешивает выгрузки", () => {

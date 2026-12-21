@@ -159,8 +159,21 @@ ${errorDetail(e)}`,
       return;
     }
     await safeAnswerCb(ctx);
-    const { text, markup } = await buildMainHealth(bot, container);
-    await safeEditApi(bot, { chatId: chat.id, messageId: ctx.message!.message_id }, text, markup);
+    const messageId = ctx.message!.message_id;
+    try {
+      const { text, markup } = await buildMainHealth(bot, container);
+      await safeEditApi(bot, { chatId: chat.id, messageId }, text, markup);
+    } catch (e) {
+      // иначе «⏳ собираю статус...» / прежний статус висят без объяснения
+      log.warning(`[admin] health:main упал: ${e}`);
+      await safeEditApi(
+        bot,
+        { chatId: chat.id, messageId },
+        format`${ADMIN.collectFailed}
+${errorDetail(e)}`,
+        healthMarkup(),
+      );
+    }
   });
 
   bot.command("broadcast", async (ctx) => {
@@ -174,7 +187,9 @@ ${errorDetail(e)}`,
     if (ctx.chat?.type !== "private" || !ctx.from || !isAdmin(ctx.from.id)) return next();
     if (!container.broadcastService.isAwaitingContent(ctx.from.id)) return next();
 
-    if (ctx.text === "/cancel") {
+    // «/cancel», «/cancel@бот», подпись к медиа — тоже отмена, а не контент рассылки
+    const said = ctx.text ?? ctx.message?.caption ?? "";
+    if (/^\/cancel(?:@\S+)?\s*$/i.test(said.trim())) {
       container.broadcastService.cancelCompose(ctx.from.id);
       await ctx.reply(ADMIN.broadcastCancelled);
       return;
@@ -193,7 +208,7 @@ ${errorDetail(e)}`,
     if (!isAdmin(ctx.from.id) || ctx.message?.chat.id !== ctx.from.id) return;
     const sourceId = Number(cbData(ctx).split(":")[1]);
     const cancelled = container.broadcastService.cancelCompose(ctx.from.id, sourceId);
-    await ctx.answer(cancelled ? ADMIN.cancelled : ADMIN.draftStale);
+    await safeAnswerCb(ctx, cancelled ? ADMIN.cancelled : ADMIN.draftStale);
   });
 
   bot.callbackQuery(/^broadcast_confirm(?::\d+)?$/, async (ctx) => {
@@ -202,36 +217,34 @@ ${errorDetail(e)}`,
     const adminId = ctx.from.id;
     const pending = container.broadcastService.beginSending(adminId, sourceId);
     if (!pending) {
-      await ctx.answer({ text: ADMIN.draftStale, show_alert: true });
+      await safeAnswerCb(ctx, { text: ADMIN.draftStale, show_alert: true });
       return;
     }
     await safeAnswerCb(ctx, ADMIN.broadcastStarted);
 
-    const chatId = ctx.message ? ctx.message.chat.id : adminId;
-    const progress = ctx.message ? new ProgressMessage(bot, chatId, ctx.message.message_id) : null;
-    if (progress)
-      await progress.edit(
-        broadcastProgressText({ total: 0, sent: 0, failed: 0, blocked: 0 }, 0),
-        broadcastSendingMarkup(pending.messageId),
-      );
+    // guard выше гарантирует личное сообщение админа
+    const progress = new ProgressMessage(bot, ctx.message!.chat.id, ctx.message!.message_id);
+    await progress.edit(
+      broadcastProgressText({ total: 0, sent: 0, failed: 0, blocked: 0 }, 0),
+      broadcastSendingMarkup(pending.messageId),
+    );
 
     const startedAt = performance.now();
     try {
       const result = await container.broadcastService.run(adminId, pending.fromChatId, pending.messageId, async (r) => {
-        if (progress)
-          await progress.edit(
-            broadcastProgressText(r, (performance.now() - startedAt) / 1000),
-            broadcastSendingMarkup(pending.messageId),
-          );
+        await progress.edit(
+          broadcastProgressText(r, (performance.now() - startedAt) / 1000),
+          broadcastSendingMarkup(pending.messageId),
+        );
       });
 
-      if (progress) await progress.edit(broadcastProgressText(result, (performance.now() - startedAt) / 1000));
+      await progress.edit(broadcastProgressText(result, (performance.now() - startedAt) / 1000));
       log.info(
         `[broadcast] admin=${adminId}: ${result.sent}/${result.total} доставлено, ${result.failed} ошибок, ${result.blocked} заблокировали`,
       );
     } catch (e) {
       log.error(`[broadcast] ${e}`);
-      if (progress) await progress.edit(format`${ADMIN.broadcastFailed}`);
+      await progress.edit(format`${ADMIN.broadcastFailed}`);
     }
   });
 
@@ -239,6 +252,6 @@ ${errorDetail(e)}`,
     if (!isAdmin(ctx.from.id) || ctx.message?.chat.id !== ctx.from.id) return;
     const sourceId = Number(cbData(ctx).split(":")[1]);
     const stopped = container.broadcastService.requestStop(ctx.from.id, sourceId);
-    await ctx.answer(stopped ? ADMIN.stopping : ADMIN.notRunning);
+    await safeAnswerCb(ctx, stopped ? ADMIN.stopping : ADMIN.notRunning);
   });
 }

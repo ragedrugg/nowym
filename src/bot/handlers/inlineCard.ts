@@ -25,8 +25,16 @@ import {
   withRichButtons,
 } from "../richMessage.ts";
 import { safeEditMedia } from "../safeApi.ts";
-import { BTN_PREPARING, CARD_RESULT, cardCaptionText, LYRICS_RESULT, RICH_RESULT } from "../texts.ts";
+import {
+  BTN_PREPARING,
+  CARD_RESULT,
+  cardCaptionText,
+  LYRICS_RESULT,
+  RICH_QUOTE_RESULT,
+  RICH_RESULT,
+} from "../texts.ts";
 import type { ApiBot, TgUser } from "../types.ts";
+import { buildChosenEditPayload } from "./inline/shared.ts";
 
 const log = getLogger("bot.inline_card");
 
@@ -67,16 +75,28 @@ export function isCardResultId(resultId: string): boolean {
   return resultId.startsWith("npc:") || resultId.startsWith("lyc:");
 }
 
-/** id плейсхолдера «карточка+трек»: npr:<user>:<track>:<sec>. */
 export function isRichResultId(resultId: string): boolean {
   return resultId.startsWith("npr:");
 }
 
-/** трек-id может содержать «:» (альбомный `123:456`) — берём жадно между user и sec. */
-export function parseRichResultId(resultId: string): { userId: number; trackId: string; sec: number } | null {
-  const m = /^npr:(\d+):(.+):(\d+)$/.exec(resultId);
+/** id плейсхолдера «карточка+трек»: npr:<user>:<track>:<sec>[:q<хэш цитаты>].
+ * трек-id может содержать «:» (альбомный `123:456`) — берём жадно между user и sec. */
+export function parseRichResultId(
+  resultId: string,
+): { userId: number; trackId: string; sec: number; quote?: number } | null {
+  const m = /^npr:(\d+):(.+):(\d+)(?::q(\d+))?$/.exec(resultId);
   if (!m) return null;
-  return { userId: Number(m[1]), trackId: m[2]!, sec: Number(m[3]) };
+  return {
+    userId: Number(m[1]),
+    trackId: m[2]!,
+    sec: Number(m[3]),
+    ...(m[4] ? { quote: Number(m[4]) } : {}),
+  };
+}
+
+/** длительность карточки: каталог авторитетнее — Ynison может отставать при смене трека. */
+function cardDurationMs(track: YaTrack, stateDurationMs: number | undefined): number {
+  return track.durationMs && track.durationMs > 0 ? track.durationMs : (stateDurationMs ?? 0);
 }
 
 /** artist/title/обложки(две размерности)/handle — общий набор для обоих билдеров карточек. */
@@ -125,7 +145,7 @@ export function buildNowPlayingCardResult(
   user: TgUser,
   cardLayout = "button",
   hideProgress = false,
-): ReturnType<typeof InlineQueryResult.article> | null {
+): ReturnType<typeof InlineQueryResult.article> {
   const { artist, title, coverUrl, thumb, senderHandle } = trackCardBasics(track, user);
   const progressMs = current.progress_ms ?? 0;
 
@@ -138,7 +158,7 @@ export function buildNowPlayingCardResult(
     artist,
     coverUrl,
     progressMs,
-    durationMs: current.duration_ms ?? 0,
+    durationMs: cardDurationMs(track, current.duration_ms),
     paused: Boolean(current.paused),
     userId: user.id,
     senderHandle,
@@ -167,35 +187,44 @@ export function buildNowPlayingCardResult(
 
 /** Плейсхолдер «карточка + трек» (первый вариант при включённой настройке «карточка + трек»).
  * Позиция замораживается здесь, на inline_query; рендер и трек — после chosen
- * (resolveRichCard). Без сетевых вызовов. */
+ * (resolveRichCard). Без сетевых вызовов. lyricPhrase — поиск по цитате: карточка
+ * рисуется с текстом песни и подсвеченной строкой, поэтому результат называется
+ * «цитата + трек»; суффикс в id отделяет его от обычного результата того же трека. */
 export function buildRichNowPlayingResult(
   container: Container,
   track: YaTrack,
   current: { progress_ms?: number; duration_ms?: number; paused?: boolean },
   user: TgUser,
   hideProgress = false,
-): ReturnType<typeof InlineQueryResult.article> | null {
+  lyricPhrase = "",
+): ReturnType<typeof InlineQueryResult.article> {
   const { artist, title, coverUrl, thumb, senderHandle } = trackCardBasics(track, user);
   const progressMs = current.progress_ms ?? 0;
-  const resultId = `npr:${user.id}:${track.id}:${Math.floor(progressMs / 1000)}`;
+  // суффикс цитаты в id: иначе «цитата + трек» и обычный результат того же трека делят
+  // один слот стэша, и карточка уходит без текста (или с чужой фразой)
+  const quote = lyricPhrase.trim();
+  const resultId = `npr:${user.id}:${track.id}:${Math.floor(progressMs / 1000)}${
+    quote ? `:q${Math.abs(hashPhrase(quote))}` : ""
+  }`;
   stashCardPending(resultId, {
     trackId: track.id!,
     title,
     artist,
     coverUrl,
     progressMs,
-    durationMs: current.duration_ms ?? 0,
+    durationMs: cardDurationMs(track, current.duration_ms),
     paused: Boolean(current.paused),
     userId: user.id,
     senderHandle,
     meta: buildCardMeta(track),
     cardLayout: "button",
     hideProgress,
+    ...(quote ? { lyricPhrase: quote } : {}),
   });
   return buildCardArticle({
     resultId,
-    label: RICH_RESULT.label,
-    placeholderText: RICH_RESULT.placeholder,
+    label: quote ? RICH_QUOTE_RESULT.label : RICH_RESULT.label,
+    placeholderText: quote ? RICH_QUOTE_RESULT.placeholder : RICH_RESULT.placeholder,
     artist,
     title,
     thumb,
@@ -211,7 +240,7 @@ export function buildLyricsCardResult(
   track: YaTrack,
   lyricPhrase: string,
   user: TgUser,
-): ReturnType<typeof InlineQueryResult.article> | null {
+): ReturnType<typeof InlineQueryResult.article> {
   const { artist, title, coverUrl, thumb, senderHandle } = trackCardBasics(track, user);
 
   // user.id в id обязателен — та же причина, что и у npc: выше.
@@ -222,7 +251,7 @@ export function buildLyricsCardResult(
     artist,
     coverUrl,
     progressMs: 0,
-    durationMs: track.durationMs ?? 0,
+    durationMs: cardDurationMs(track, undefined),
     paused: false,
     userId: user.id,
     senderHandle,
@@ -376,7 +405,9 @@ export async function renderAndSwapCard(
   if (payload === null) {
     log.warning(`[chosen] нет pending payload для карточки ${resultId}`);
     // плейсхолдер «готовлю карточку...» иначе висит вечно — даём «загрузить снова» по trackId из id
-    const m = /^(?:npc|lyc):\d+:(\d+):/.exec(resultId);
+    // (npc:<user>:<track>:<sec>, lyc:<user>:<track>:<хэш>; track может быть альбомным `123:456` —
+    // берём всё до последнего числового сегмента)
+    const m = /^(?:npc|lyc):\d+:(.+):\d+$/.exec(resultId);
     if (m) await setRetry(m[1]!);
     return;
   }
@@ -436,8 +467,10 @@ export async function renderAndSwapCard(
   }
 }
 
-/** sendRich/fallback для inline-сообщения. Фолбэк: фото карточки (кнопка «слушать в лс»
- * ведёт к треку), иначе аудио — в одном inline-сообщении может быть только одно медиа. */
+/** rich/fallback для inline-сообщения. Фолбэк: фото карточки (кнопка «слушать в лс»
+ * ведёт к треку), иначе аудио — в одном inline-сообщении может быть только одно медиа.
+ * quote — «цитата + трек» без rich: карточка с текстом не влезает в одно сообщение с треком,
+ * трек важнее — он уходит с цитатой в подписи, как обычный результат поиска по цитате. */
 export function inlineRichSenders(
   bot: ApiBot,
   inlineMessageId: string,
@@ -448,6 +481,7 @@ export function inlineRichSenders(
     botUsername: string | null;
     artist?: string;
     title?: string;
+    quote?: string | null;
   },
 ): {
   sendRich: ReturnType<typeof makeRichSend>;
@@ -459,6 +493,11 @@ export function inlineRichSenders(
         withRichButtons(rich, richTrackButtons(String(o.trackId), o.trackLayout)),
       ),
     fallback: async ({ cardFileId, audio }) => {
+      if (audio && o.quote) {
+        // та же подпись и клавиатура, что у обычного результата поиска по цитате
+        await editInlineAudio(bot, inlineMessageId, audio, o);
+        return;
+      }
       if (cardFileId) {
         const { media, markup } = cardMediaAndMarkup({
           fileId: cardFileId,
@@ -474,18 +513,37 @@ export function inlineRichSenders(
           ...(markup ? { reply_markup: markup } : {}),
         });
       } else if (audio) {
-        await bot.api.editMessageMedia({
-          inline_message_id: inlineMessageId,
-          media: {
-            type: "audio",
-            media: audio.fileId,
-            ...(audio.degraded ? { caption: DEGRADED_NOTE } : {}),
-          } as never,
-          reply_markup: trackMarkup(o.trackId, true),
-        });
+        // та же подпись и клавиатура по track_layout, что у обычного аудио-результата
+        await editInlineAudio(bot, inlineMessageId, audio, o);
       }
     },
   };
+}
+
+/** аудио в inline-сообщение вместо плейсхолдера: подпись и клавиатура — как у обычного
+ * аудио-результата (track_layout; quote — блок цитаты перед подписью). */
+async function editInlineAudio(
+  bot: ApiBot,
+  inlineMessageId: string,
+  audio: RichAudio,
+  o: { trackId: string | number; trackLayout: string; quote?: string | null },
+): Promise<void> {
+  const { media, markup } = buildChosenEditPayload({
+    trackId: String(o.trackId),
+    fileId: audio.fileId,
+    codec: audio.codec ?? null,
+    bitrateKbps: audio.bitrateKbps ?? null,
+    layout: o.trackLayout,
+    lyricsQuote: o.quote ?? null,
+    degraded: audio.degraded,
+  });
+  // «кнопка»/«ничего» — подписи нет; пометку о деградации качества оставляем
+  if (audio.degraded && !media.caption) media.caption = DEGRADED_NOTE;
+  await bot.api.editMessageMedia({
+    inline_message_id: inlineMessageId,
+    media: media as never,
+    ...(markup ? { reply_markup: markup } : {}),
+  });
 }
 
 /** Разрешение `npr:` после chosen_inline_result: карточка (пул → канал) и трек
@@ -515,10 +573,17 @@ export async function resolveRichCard(
   }
   try {
     const settings = await container.getUserSettings(payload.userId);
+    // выбрали «карточка + трек», а трек не скачался (лимит/сбой) — одной карточки мало:
+    // под ней ставим «загрузить снова» (load:<track>), иначе повтора у пользователя нет
+    let gotTrack = false;
     const res = await deliverCardAndTrack({
       label: `inline user=${payload.userId} track=${payload.trackId}`,
       card: () => renderPendingCard(bot, container, payload, resultId),
-      track: () => getAudio(payload),
+      track: async () => {
+        const audio = await getAudio(payload);
+        gotTrack = audio !== null;
+        return audio;
+      },
       ...inlineRichSenders(bot, inlineMsgId, {
         trackId: payload.trackId,
         trackLayout: settings.track_layout,
@@ -526,9 +591,10 @@ export async function resolveRichCard(
         botUsername: container.botUsername,
         artist: payload.artist,
         title: payload.title,
+        quote: payload.lyricPhrase ?? null,
       }),
     });
-    if (res === "none") await setRetry(payload.trackId);
+    if (res === "none" || !gotTrack) await setRetry(payload.trackId);
     return res;
   } catch (e) {
     log.error(`[chosen] rich ${resultId}: ${errText(e)}`);

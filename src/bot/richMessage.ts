@@ -96,10 +96,10 @@ export function buildRichCardTrack(cardFileId: string, audio: RichAudio): Telegr
   return { blocks } satisfies TelegramInputRichMessage;
 }
 
-/** Кнопки под треком: ♥ + «открыть»; при track_layout=none — без них. Тот же состав,
- * что у trackMarkup(trackId, true). */
+/** Кнопки под треком: ♥ + «открыть». Та же логика, что у trackMarkup по track_layout:
+ * «ничего» и «текст» (ссылка текстом в подписи) — без кнопок. */
 export function richTrackButtons(trackId: string, trackLayout: string): RichMessageButton[] {
-  if (trackLayout === "none") return [];
+  if (trackLayout === "none" || trackLayout === "text") return [];
   const open = openTrackLink(trackId);
   return [
     { text: "♥", callback_data: `like:t:${trackId}` },

@@ -20,7 +20,12 @@ import {
   YANDEX_DOWN,
 } from "../../texts.ts";
 import type { TgUser } from "../../types.ts";
-import { buildLyricsCardResult, buildNowPlayingCardResult, buildRichNowPlayingResult } from "../inlineCard.ts";
+import {
+  buildLyricsCardResult,
+  buildNowPlayingCardResult,
+  buildRichNowPlayingResult,
+  parseRichResultId,
+} from "../inlineCard.ts";
 import { EMPTY_ANSWER_PARAMS, lyricQuery, parseEffect, parseTrackResultId } from "./shared.ts";
 
 const log = getLogger("bot.inline");
@@ -86,8 +91,10 @@ export async function buildEmptyResults(
     }
   }
 
-  // недавнее идёт тем же пагинируемым пулом, что и explicit-«недавнее» — скролл продолжает его
-  const pageSize = Math.min(getSettings().MAX_SEARCH_RESULTS, opts.richMessages ? 25 : 47);
+  // недавнее идёт тем же пагинируемым пулом, что и explicit-«недавнее» — скролл продолжает его.
+  // инлайн принимает до 50 результатов: с rich перед каждым аудио стоит «карточка + трек»,
+  // поэтому под текущий трек (3 результата) и «недавнее» вместе оставляем 23 + 2×23 = 49
+  const pageSize = Math.min(getSettings().MAX_SEARCH_RESULTS, opts.richMessages ? 23 : 47);
   const recent = await trackService.recentResultsPaged("0", pageSize, opts.layout, opts.sendMode, signal).catch((e) => {
     log.warning(`[inline] недавнее не построилось: ${e}`);
     return { results: [] as InlineResult[], nextOffset: "" };
@@ -97,7 +104,11 @@ export async function buildEmptyResults(
   // целиком, а не только дубль. Оставляем первый (из «текущего»).
   results.push(...recent.results);
 
-  return { results: dedupeResultsById(results), nextOffset: recent.nextOffset };
+  // сначала дедуп, затем rich-варианты: иначе «карточка + трек» встал бы перед аудио,
+  // которое уйдёт как дубль, и остался бы один
+  const deduped = dedupeResultsById(results);
+  injectRichSearchCards(container, trackService, user, { richMessages: Boolean(opts.richMessages) }, deduped);
+  return { results: deduped, nextOffset: recent.nextOffset };
 }
 
 /** убирает результаты с повторяющимся id, сохраняя порядок и первый экземпляр. */
@@ -299,20 +310,32 @@ export function injectTrackLinkCards(
   }
 }
 
-/** поиск по названию при включённой настройке «карточка + трек»: перед аудио каждого трека — «карточка + трек».
- * Плейсхолдер лёгкий (без сети, трек уже в кэше trackService); позиции воспроизведения у
- * найденного трека нет, поэтому карточка без линии прогресса. Мутирует `results`. */
+/** Единый вид выдачи при настройке «карточка + трек»: перед аудио каждого трека — тот же
+ * трек rich-сообщением (поиск по названию, по цитате, «недавнее»). Плейсхолдер лёгкий (без
+ * сети, трек уже в кэше trackService); позиции воспроизведения у найденного трека нет,
+ * поэтому карточка без линии прогресса. quote — фраза поиска по цитате: результат
+ * получается «цитата + трек». «Карточка + трек» уже стоит рядышком (ссылка на трек,
+ * «что играет») — не дублируем. Мутирует `results`. */
 export function injectRichSearchCards(
   container: Container,
   trackService: SearchService,
   user: TgUser,
-  opts: { richMessages: boolean; isPagedSearch: boolean },
+  opts: { richMessages: boolean; quote?: string },
   results: unknown[],
 ): void {
-  if (!opts.richMessages || !opts.isPagedSearch || results.length === 0) return;
+  if (!opts.richMessages || results.length === 0) return;
+  // rich-вариант этого трека уже рядом: непосредственно перед аудио («что играет», цитата)
+  // или через одну карточку (ссылка на трек: rich, карточка, аудио)
+  const richBefore = (i: number, trackId: string): boolean => {
+    for (const prev of results.slice(Math.max(0, i - 2), i)) {
+      const parsed = parseRichResultId(String((prev as { id?: string } | undefined)?.id ?? ""));
+      if (parsed && parsed.trackId === trackId) return true;
+    }
+    return false;
+  };
   for (let i = 0; i < results.length; i++) {
     const trackId = parseTrackResultId(String((results[i] as { id?: string }).id ?? ""));
-    const track = trackId ? trackService.getTrackObject(trackId) : null;
+    const track = trackId && !(i > 0 && richBefore(i, trackId)) ? trackService.getTrackObject(trackId) : null;
     if (!track) continue;
     try {
       const rich = buildRichNowPlayingResult(
@@ -321,6 +344,7 @@ export function injectRichSearchCards(
         { progress_ms: 0, duration_ms: track.durationMs ?? 0, paused: false },
         user,
         true,
+        opts.quote,
       );
       if (rich) {
         results.splice(i, 0, rich);
@@ -370,7 +394,10 @@ export async function onInlineQuery(
   const settings = await container.getUserSettings(userId);
   const layout = settings.track_layout;
   const cardLayout = settings.card_layout;
-  const pageSize = Math.min(getSettings().MAX_SEARCH_RESULTS, richCardOn(settings) ? 25 : 47);
+  const rich = richCardOn(settings);
+  // с rich перед каждым аудио стоит «карточка + трек» (вдвое больше результатов); для поиска
+  // оставляем ещё два места альбомам, которые идут вторым блоком: 2×24 + 2 = 50
+  const pageSize = Math.min(getSettings().MAX_SEARCH_RESULTS, rich ? 24 : 47);
 
   const effect = parseEffect(text);
   const isRecent = RECENT_RE.test(text);
@@ -436,7 +463,7 @@ export async function onInlineQuery(
           layout,
           sendMode,
           cardLayout,
-          richMessages: richCardOn(settings),
+          richMessages: rich,
           pageSize,
           timeout,
         },
@@ -491,18 +518,15 @@ export async function onInlineQuery(
     }
 
     if (isLyric) injectLyricsCard(container, trackService, user, lyricPhrase, results);
-    injectTrackLinkCards(
-      container,
-      trackService,
-      user,
-      { text, richMessages: richCardOn(settings), cardLayout },
-      results,
-    );
+    injectTrackLinkCards(container, trackService, user, { text, richMessages: rich, cardLayout }, results);
+    // единый вид: перед аудио каждого трека — «карточка + трек» (по цитате — «цитата + трек»);
+    // пустой запрос без скролла собирает «что играет» сам (buildEmptyResults).
+    // «ncore …» — трек с эффектом, другой файл: rich-вариант отдал бы оригинал
     injectRichSearchCards(
       container,
       trackService,
       user,
-      { richMessages: richCardOn(settings), isPagedSearch },
+      { richMessages: rich && !effect, quote: isLyric ? lyricPhrase : "" },
       results,
     );
 

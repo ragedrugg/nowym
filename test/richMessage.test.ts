@@ -110,9 +110,10 @@ test("buildRichCardTrack: degraded добавляет подпись тольк�
   assert.equal(typeof blocks[1].audio.media, "string");
 });
 
-test("richTrackButtons: none => пусто; иначе ♥ + «открыть» теми же ссылками, что trackMarkup", () => {
+test("richTrackButtons: none/текст => пусто (ссылка текстом в подписи); иначе ♥ + «открыть» теми же ссылками, что trackMarkup", () => {
   assert.deepEqual(richTrackButtons("77", "none"), []);
-  for (const layout of ["button", "both", "text"]) {
+  assert.deepEqual(richTrackButtons("77", "text"), [], "track_layout «текст» — как у обычного аудио: без клавиатуры");
+  for (const layout of ["button", "both"]) {
     const b = richTrackButtons("77", layout);
     assert.equal(b[0]?.callback_data, "like:t:77");
     assert.equal(b[0]?.text, "♥");
