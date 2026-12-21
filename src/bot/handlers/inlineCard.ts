@@ -455,7 +455,9 @@ export function inlineRichSenders(
 } {
   return {
     sendRich: (rich) =>
-      makeRichSend(bot, { kind: "inline", inlineMessageId })(withRichButtons(rich, richTrackButtons(String(o.trackId), o.trackLayout))),
+      makeRichSend(bot, { kind: "inline", inlineMessageId })(
+        withRichButtons(rich, richTrackButtons(String(o.trackId), o.trackLayout)),
+      ),
     fallback: async ({ cardFileId, audio }) => {
       if (cardFileId) {
         const { media, markup } = cardMediaAndMarkup({

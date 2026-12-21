@@ -125,7 +125,10 @@ test("inline: готовый трек, ссылка на альбом и зам�
     richRequest("editMessageMedia", { inline_message_id: "xyz", media: { type: "photo", media: "PHOTO" } })?.method,
     "editMessageText",
   );
-  assert.equal(richRequest("sendPhoto", { chat_id: 1, photo: "PHOTO", reply_markup: { inline_keyboard: [] } } as never)?.method, "sendRichMessage");
+  assert.equal(
+    richRequest("sendPhoto", { chat_id: 1, photo: "PHOTO", reply_markup: { inline_keyboard: [] } } as never)?.method,
+    "sendRichMessage",
+  );
   assert.equal(richRequest("sendAudio", { chat_id: -100, audio: "FILE" }), null);
 });
 test("итог выгрузки: счётчик, время и свёрнутый список пропусков", () => {
@@ -175,7 +178,9 @@ test("кнопки: inline-клавиатура → блок buttons, иконк
 test("на проводе: sendMessage/sendPhoto/sendAudio → sendRichMessage без reply_markup, ряд = блок buttons", async () => {
   const api = fakeApi();
   const call = richUiFetch(api.call);
-  await call("https://example.org/sendMessage", { body: JSON.stringify({ chat_id: 1, text: "меню", reply_markup: menuKb }) });
+  await call("https://example.org/sendMessage", {
+    body: JSON.stringify({ chat_id: 1, text: "меню", reply_markup: menuKb }),
+  });
   assert.equal(api.at(0).method, "sendRichMessage");
   assert.ok(!("reply_markup" in api.at(0).params));
   assert.deepEqual(
@@ -183,7 +188,11 @@ test("на проводе: sendMessage/sendPhoto/sendAudio → sendRichMessage �
     ["paragraph", "buttons", "buttons"],
   );
   await call("https://example.org/sendPhoto", {
-    body: JSON.stringify({ chat_id: 1, photo: "PHOTO", reply_markup: { inline_keyboard: [[{ text: "a", url: "u" }]] } }),
+    body: JSON.stringify({
+      chat_id: 1,
+      photo: "PHOTO",
+      reply_markup: { inline_keyboard: [[{ text: "a", url: "u" }]] },
+    }),
   });
   assert.equal(api.at(1).method, "sendRichMessage");
   assert.deepEqual(
@@ -200,16 +209,27 @@ test("editMessageReplyMarkup: rich-сообщение → editMessageText с п�
     body: JSON.stringify({ chat_id: 10, rich_message: { blocks: [{ type: "paragraph", text: "качаю" }] } }),
   });
   await call("https://example.org/editMessageReplyMarkup", {
-    body: JSON.stringify({ chat_id: 10, message_id: 7, reply_markup: { inline_keyboard: [[{ text: "стоп", callback_data: "x" }]] } }),
+    body: JSON.stringify({
+      chat_id: 10,
+      message_id: 7,
+      reply_markup: { inline_keyboard: [[{ text: "стоп", callback_data: "x" }]] },
+    }),
   });
   assert.equal(api.at(1).method, "editMessageText");
   assert.deepEqual(api.at(1).params.rich_message, {
-    blocks: [{ type: "paragraph", text: "качаю" }, { type: "buttons", buttons: [{ text: "стоп", callback_data: "x" }] }],
+    blocks: [
+      { type: "paragraph", text: "качаю" },
+      { type: "buttons", buttons: [{ text: "стоп", callback_data: "x" }] },
+    ],
   });
   assert.ok(!("reply_markup" in api.at(1).params));
   // повторная правка: кнопки заменяются, а не добавляются
   await call("https://example.org/editMessageReplyMarkup", {
-    body: JSON.stringify({ chat_id: 10, message_id: 7, reply_markup: { inline_keyboard: [[{ text: "снова", callback_data: "y" }]] } }),
+    body: JSON.stringify({
+      chat_id: 10,
+      message_id: 7,
+      reply_markup: { inline_keyboard: [[{ text: "снова", callback_data: "y" }]] },
+    }),
   });
   assert.equal((api.at(2).params.rich_message as { blocks: unknown[] }).blocks.length, 2);
   // неизвестная цель (после рестарта) — запрос уходит как есть
@@ -224,7 +244,9 @@ test("inline: кнопки выдачи — блоком; выбранный р�
   const kb = { inline_keyboard: [[{ text: "качаю…", callback_data: "load:1" }]] };
   const out = richRequest("answerInlineQuery", {
     results: [{ id: "tm:1", type: "article", input_message_content: { message_text: "⏳" }, reply_markup: kb }],
-  }) as { params: { results: { reply_markup?: unknown; input_message_content: { rich_message: { blocks: unknown[] } } }[] } };
+  }) as {
+    params: { results: { reply_markup?: unknown; input_message_content: { rich_message: { blocks: unknown[] } } }[] };
+  };
   assert.equal(out.params.results[0]?.reply_markup, undefined);
   assert.deepEqual(out.params.results[0]?.input_message_content.rich_message.blocks.at(-1), {
     type: "buttons",
@@ -238,10 +260,10 @@ test("inline: кнопки выдачи — блоком; выбранный р�
   // до chosen содержимое сообщения неизвестно
   assert.equal(edit(), null);
   adoptInlineResult("tm:1", "IM");
-  assert.deepEqual(
-    (edit() as { params: { rich_message: { blocks: unknown[] } } }).params.rich_message.blocks,
-    [{ type: "paragraph", text: ["⏳"] }, { type: "buttons", buttons: [{ text: "снова", callback_data: "load:2" }] }],
-  );
+  assert.deepEqual((edit() as { params: { rich_message: { blocks: unknown[] } } }).params.rich_message.blocks, [
+    { type: "paragraph", text: ["⏳"] },
+    { type: "buttons", buttons: [{ text: "снова", callback_data: "load:2" }] },
+  ]);
 });
 
 test("inline: chosen без inline_message_id для результата с rich-кнопками → обычная клавиатура + откат сохранён", async () => {
@@ -273,7 +295,10 @@ test("inline: chosen без inline_message_id для результата с ric
   const off = richRequest("answerInlineQuery", { results }) as { params: { results: { reply_markup?: unknown }[] } };
   assert.deepEqual(off.params.results[0]?.reply_markup, kb, "обычная клавиатура на месте");
   assert.ok(!JSON.stringify(off).includes('"type":"buttons"'), "rich-кнопок нет");
-  assert.equal(richRequest("sendMessage", { chat_id: 1, text: "меню", reply_markup: menuKb })?.method, "sendRichMessage");
+  assert.equal(
+    richRequest("sendMessage", { chat_id: 1, text: "меню", reply_markup: menuKb })?.method,
+    "sendRichMessage",
+  );
   // сбой сохранения отката не мешает остальному (только лог)
   resetRichUiState();
   richInlineRollback(async () => {
@@ -297,12 +322,18 @@ test("inline: chosen без inline_message_id для результата с ric
 test("выключатель rich: настройка юзера выключена → всё уходит как есть; группы — всегда rich", async () => {
   const api = fakeApi();
   const call = richUiFetch(api.call, { richForChat: async (id) => id !== 5 });
-  await call("https://example.org/sendMessage", { body: JSON.stringify({ chat_id: 5, text: "меню", reply_markup: menuKb }) });
+  await call("https://example.org/sendMessage", {
+    body: JSON.stringify({ chat_id: 5, text: "меню", reply_markup: menuKb }),
+  });
   assert.equal(api.at(0).method, "sendMessage");
   assert.deepEqual(api.at(0).params.reply_markup, menuKb);
-  await call("https://example.org/sendMessage", { body: JSON.stringify({ chat_id: 6, text: "меню", reply_markup: menuKb }) });
+  await call("https://example.org/sendMessage", {
+    body: JSON.stringify({ chat_id: 6, text: "меню", reply_markup: menuKb }),
+  });
   assert.equal(api.at(1).method, "sendRichMessage");
-  await call("https://example.org/sendMessage", { body: JSON.stringify({ chat_id: -100, text: "меню", reply_markup: menuKb }) });
+  await call("https://example.org/sendMessage", {
+    body: JSON.stringify({ chat_id: -100, text: "меню", reply_markup: menuKb }),
+  });
   assert.equal(api.at(2).method, "sendRichMessage");
 });
 
@@ -326,7 +357,9 @@ test("API отказал rich с кнопками → запрос уходит 
       Response.json({ ok: false, error_code: 400, description: "Bad Request: CUSTOM_EMOJI_INVALID" }, { status: 400 }),
   });
   const call = richUiFetch(api.call);
-  await call("https://example.org/sendMessage", { body: JSON.stringify({ chat_id: 1, text: "меню", reply_markup: menuKb }) });
+  await call("https://example.org/sendMessage", {
+    body: JSON.stringify({ chat_id: 1, text: "меню", reply_markup: menuKb }),
+  });
   assert.deepEqual(
     api.calls.map((c) => c.method),
     ["sendRichMessage", "sendMessage"],
@@ -335,7 +368,10 @@ test("API отказал rich с кнопками → запрос уходит 
   // «not modified» и прочие ошибки самого сообщения повторять не надо
   const same = fakeApi({
     editMessageText: () =>
-      Response.json({ ok: false, error_code: 400, description: "Bad Request: message is not modified" }, { status: 400 }),
+      Response.json(
+        { ok: false, error_code: 400, description: "Bad Request: message is not modified" },
+        { status: 400 },
+      ),
   });
   const edit = richUiFetch(same.call);
   const res = await edit("https://example.org/editMessageText", {

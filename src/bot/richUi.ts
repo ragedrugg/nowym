@@ -14,8 +14,8 @@ import type {
   SwitchInlineQueryChosenChat,
   WebAppInfo,
 } from "@yaebal/types";
-import { LRUMap } from "../infra/lruMap.ts";
 import { getLogger } from "../infra/logging.ts";
+import { LRUMap } from "../infra/lruMap.ts";
 import { emojiForIcon } from "./iconSet.ts";
 
 const log = getLogger("bot.richui");
@@ -256,7 +256,8 @@ export function richButton(b: WireButton): RichMessageButton | null {
   if (b.switch_inline_query !== undefined) return { ...base, switch_inline_query: b.switch_inline_query };
   if (b.switch_inline_query_current_chat !== undefined)
     return { ...base, switch_inline_query_current_chat: b.switch_inline_query_current_chat };
-  if (b.switch_inline_query_chosen_chat !== undefined) return { ...base, switch_inline_query_chosen_chat: b.switch_inline_query_chosen_chat };
+  if (b.switch_inline_query_chosen_chat !== undefined)
+    return { ...base, switch_inline_query_chosen_chat: b.switch_inline_query_chosen_chat };
   if (b.copy_text !== undefined) return { ...base, copy_text: b.copy_text };
   return null;
 }
@@ -477,10 +478,16 @@ export function richUiFetch(transport: typeof fetch, o: RichUiOptions = {}): typ
       // чужой вызов (richMessage.ts): не меняем, только запоминаем содержимое для правки кнопок
       const res = await transport(input, init);
       if (res.ok) {
-        const message = (await res.clone().json().catch(() => null)) as {
+        const message = (await res
+          .clone()
+          .json()
+          .catch(() => null)) as {
           result?: { message_id?: number; chat?: { id?: number } };
         } | null;
-        remember(targetKey({ chat_id: message?.result?.chat?.id, message_id: message?.result?.message_id }), body.rich_message);
+        remember(
+          targetKey({ chat_id: message?.result?.chat?.id, message_id: message?.result?.message_id }),
+          body.rich_message,
+        );
       }
       return res;
     }

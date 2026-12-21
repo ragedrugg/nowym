@@ -27,7 +27,7 @@ import { UsersDb } from "../storage/users.ts";
 import { TaggingService } from "../tagging/service.ts";
 import { type YandexClient, YandexClientFactory } from "../yandex/client.ts";
 import type { MenuDialogs } from "./dialogs.ts";
-import { RICH_INLINE_OFF_FLAG, RICH_INLINE_OFF_TTL_MS, inlineRichButtonsOff, richInlineRollback } from "./richUi.ts";
+import { inlineRichButtonsOff, RICH_INLINE_OFF_FLAG, RICH_INLINE_OFF_TTL_MS, richInlineRollback } from "./richUi.ts";
 import { ChannelSender } from "./telegramSender.ts";
 import type { ApiBot } from "./types.ts";
 

@@ -178,13 +178,7 @@ export class YnisonService {
       track,
       paused: state.paused,
       duration_ms: durationMs,
-      progress_ms: liveProgressMs(
-        state.progressMs,
-        durationMs,
-        state.paused,
-        state.timestampMs,
-        state.playbackSpeed,
-      ),
+      progress_ms: liveProgressMs(state.progressMs, durationMs, state.paused, state.timestampMs, state.playbackSpeed),
       entity_id: state.entityId,
       entity_type: state.entityType,
     };

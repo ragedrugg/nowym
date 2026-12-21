@@ -1,6 +1,6 @@
+import { richUiEnabled } from "../../../storage/settings.ts";
 import type { Container } from "../../container.ts";
 import { richUiScope } from "../../richUi.ts";
-import { richUiEnabled } from "../../../storage/settings.ts";
 import { type AppBot, tgUserOf } from "../../types.ts";
 import { onCardRetryCallback, onLikeCallback, onLoadCallback } from "./callbacks.ts";
 import { onChosenResult } from "./chosen.ts";
@@ -17,7 +17,11 @@ type AnswerParams = string | { text?: string; show_alert?: boolean };
 /** Ответ на inline-запрос и правки inline-сообщения уходят в API без chat_id — rich-оформление
  * для них определяет настройка rich_ui того, кто спросил/нажал (см. richUiScope).
  * Сбой чтения настройки не должен ронять выдачу/кнопку — считаем rich включённым. */
-export async function richScopeFor<T>(container: Pick<Container, "getUserSettings">, userId: number, fn: () => T): Promise<T> {
+export async function richScopeFor<T>(
+  container: Pick<Container, "getUserSettings">,
+  userId: number,
+  fn: () => T,
+): Promise<T> {
   let enabled = true;
   try {
     enabled = richUiEnabled(await container.getUserSettings(userId));
@@ -70,7 +74,11 @@ export function registerInline(bot: AppBot, container: Container): void {
     inlineMessageId: ctx.inline_message_id ?? null,
     answer: (params?: AnswerParams) => ctx.answer(params as never),
   });
-  bot.callbackQuery(/^load:/, (ctx) => richScopeFor(container, ctx.from.id, () => onLoadCallback(cb(ctx), container, bot)));
+  bot.callbackQuery(/^load:/, (ctx) =>
+    richScopeFor(container, ctx.from.id, () => onLoadCallback(cb(ctx), container, bot)),
+  );
   bot.callbackQuery(/^like:/, (ctx) => onLikeCallback(cb(ctx), container));
-  bot.callbackQuery(/^crd:/, (ctx) => richScopeFor(container, ctx.from.id, () => onCardRetryCallback(cb(ctx), container, bot)));
+  bot.callbackQuery(/^crd:/, (ctx) =>
+    richScopeFor(container, ctx.from.id, () => onCardRetryCallback(cb(ctx), container, bot)),
+  );
 }

@@ -32,7 +32,13 @@ import { type Context, format, type Middleware, type StorageAdapter, type User }
 import { getLogger } from "../infra/logging.ts";
 import { incCounter } from "../infra/metrics.ts";
 import type { DeviceAuthState } from "../services/auth.ts";
-import { CARD_ASPECTS, CARD_TOGGLES, type CardToggleName, richUiEnabled, type UserSettings } from "../storage/settings.ts";
+import {
+  CARD_ASPECTS,
+  CARD_TOGGLES,
+  type CardToggleName,
+  richUiEnabled,
+  type UserSettings,
+} from "../storage/settings.ts";
 import type { Container } from "./container.ts";
 import { renderNowPlaying, sendCurrentTrack } from "./handlers/common.ts";
 import { iconFor } from "./iconSet.ts";
@@ -482,7 +488,10 @@ export function buildMenuDialog(bot: ApiBot, container: Container): DialogDef {
       return {
         text: cardRootText(s),
         keyboard: [
-          [navBtn("📝", "▤", MENU_BTN.fields, "s_card_fields"), navBtn("📊", "∿", MENU_BTN.progress, "s_card_progress")],
+          [
+            navBtn("📝", "▤", MENU_BTN.fields, "s_card_fields"),
+            navBtn("📊", "∿", MENU_BTN.progress, "s_card_progress"),
+          ],
           [navBtn("📐", "⬚", MENU_BTN.aspect, "s_card_aspect"), navBtn("🧩", "▦", MENU_BTN.layout, "s_card_layout")],
           [back("settings")],
         ],

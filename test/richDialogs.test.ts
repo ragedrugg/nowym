@@ -128,14 +128,23 @@ test("настройки: три раздела, оба rich-тумблера ж
   );
   assert.ok(!card.some((t) => t.includes("карточка + трек")), "из «карточки» тумблер переехал в «оформление»");
   const look = await labelsOf("s_look", base);
-  assert.ok(look.some((t) => t.includes("rich-оформление: вкл")), look.join("|"));
-  assert.ok(look.some((t) => t.includes("карточка + трек: выкл")), look.join("|"));
+  assert.ok(
+    look.some((t) => t.includes("rich-оформление: вкл")),
+    look.join("|"),
+  );
+  assert.ok(
+    look.some((t) => t.includes("карточка + трек: выкл")),
+    look.join("|"),
+  );
   assert.ok(look.at(-1)!.includes("назад"));
   const lookOn = await labelsOf("s_look", { ...base, rich_messages: true });
   assert.ok(lookOn.some((t) => t.includes("карточка + трек: вкл")));
   // при выключенном rich-оформлении остаётся только общий тумблер (иначе нечем вернуть обратно)
   const lookOff = await labelsOf("s_look", { ...base, rich_messages: true, rich_ui: false });
-  assert.ok(lookOff.some((t) => t.includes("rich-оформление: выкл")), lookOff.join("|"));
+  assert.ok(
+    lookOff.some((t) => t.includes("rich-оформление: выкл")),
+    lookOff.join("|"),
+  );
   assert.ok(!lookOff.some((t) => t.includes("карточка + трек")), lookOff.join("|"));
 });
 
