@@ -181,6 +181,7 @@ interface Params extends Omit<MediaFields, "media"> {
   chat_id?: string | number;
   inline_message_id?: string;
   audio?: string;
+  photo?: string;
   text?: string;
   entities?: MessageEntity[];
   rich_message?: unknown;
@@ -209,7 +210,7 @@ export function richRequest(method: string, input: Params) {
     const results = input.results.map(richResult);
     return results.some((r, i) => r !== input.results![i]) ? { method, params: { ...input, results } } : null;
   }
-  const { text, entities, link_preview_options, media, audio, caption, caption_entities, ...rest } = input;
+  const { text, entities, link_preview_options, media, audio, photo, caption, caption_entities, ...rest } = input;
   if (
     rest.rich_message ||
     rest.parse_mode ||
@@ -222,6 +223,8 @@ export function richRequest(method: string, input: Params) {
       ? mediaBlocks(media)
       : method === "sendAudio" && Number(rest.chat_id) > 0
         ? mediaBlocks({ type: "audio", media: audio, caption, caption_entities })
+        : method === "sendPhoto" && Number(rest.chat_id) > 0
+          ? mediaBlocks({ type: "photo", media: photo, caption, caption_entities })
         : (method === "sendMessage" || method === "editMessageText") && text
           ? uiBlocks(text, entities)
           : null;
@@ -248,7 +251,7 @@ export function richUiFetch(transport: typeof fetch): typeof fetch {
   return async (input, init) => {
     if (
       typeof input !== "string" ||
-      !/\/(?:sendMessage|editMessageText|answerInlineQuery|editMessageMedia|sendAudio)$/.test(input) ||
+      !/\/(?:sendMessage|editMessageText|answerInlineQuery|editMessageMedia|sendAudio|sendPhoto)$/.test(input) ||
       typeof init?.body !== "string" ||
       Date.now() < unsupportedUntil
     )
