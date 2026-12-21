@@ -18,7 +18,7 @@
     "smoke": "node --expose-gc scripts/smoke-fake-api.ts"
   },
   "dependencies": {
-    "@dvxch/yandex-music": "^0.4.1",
+    "@dvxch/yandex-music": "^0.4.3",
     "@napi-rs/canvas": "~1.0.13",
     "@yaebal/core": "0.4.6",
     "@yaebal/morda": "1.0.7",

@@ -1,5 +1,5 @@
 /**
- * Контракт зависимости @dvxch/yandex-music (>=0.4.1): экспорты и поведение,
+ * Контракт зависимости @dvxch/yandex-music (>=0.4.3): экспорты и поведение,
  * на которые опирается nowym. Без сети: fetch подменяется через new Client({ fetch }).
  */
 import assert from "node:assert/strict";
@@ -9,6 +9,7 @@ import {
   ClientError,
   decryptEncraw,
   deviceIdFromToken,
+  DownloadInfo,
   ForbiddenError,
   GoneError,
   generateDeviceId,
@@ -169,4 +170,50 @@ test("0.4.1: models.client не перечисляется и не попада�
   assert.ok(info);
   assert.ok(!Object.keys(info).includes("client"));
   assert.ok(!JSON.stringify(info).includes("secret"));
+});
+
+test("0.4.3: DownloadInfo.getDirectLink() каждый вызов заново берёт info-XML — directLink вручную сбрасывать не нужно", async () => {
+  let calls = 0;
+  const xml =
+    "<download-info><host>cdn.example.com</host><path>/track.mp3</path><ts>1700000000</ts><s>salt</s></download-info>";
+  const fetchFn = (async (input: unknown) => {
+    if (String(input).includes("download-info")) {
+      calls++;
+      return new Response(xml, { status: 200 });
+    }
+    return jsonRes(200, { result: {} });
+  }) as unknown as typeof fetch;
+  const c = new Client({ token: "t", retries: 0, fetch: fetchFn });
+  const info = DownloadInfo.deJson({ codec: "mp3", downloadInfoUrl: "https://api.music.yandex.net/download-info/x" }, c);
+  assert.ok(info);
+  assert.equal(info.directLink, undefined);
+  const first = await info.getDirectLink();
+  assert.equal(calls, 1);
+  // cached directLink уже стоит — второй вызов всё равно пере-подписывает
+  const second = await info.getDirectLink();
+  assert.equal(calls, 2);
+  assert.equal(first, second);
+  assert.match(first, /^https:\/\/cdn\.example\.com\/get-mp3\/[0-9a-f]{32}\/1700000000\/track\.mp3$/);
+});
+
+test("0.4.3: LosslessDownloadInfo.links() — не-массив urls игнорируется (losslessUrlPicker всегда получает массив)", () => {
+  const bad = LosslessDownloadInfo.deJson({ codec: "flac", urls: "https://cdn.example.com/a.flac" });
+  assert.ok(bad);
+  assert.deepEqual(bad.links(), []);
+  const good = LosslessDownloadInfo.deJson({
+    codec: "flac",
+    urls: ["https://cdn.example.com/a.flac", "https://cdn.example.com/b.flac"],
+  });
+  assert.equal(good?.links().length, 2);
+});
+
+test("0.4.3: tracks([]) → [] без запроса", async () => {
+  let calls = 0;
+  const fetchFn = (async () => {
+    calls++;
+    return jsonRes(200, { result: [] });
+  }) as unknown as typeof fetch;
+  const c = new Client({ token: "t", retries: 0, fetch: fetchFn });
+  assert.deepEqual(await c.tracks([]), []);
+  assert.equal(calls, 0);
 });

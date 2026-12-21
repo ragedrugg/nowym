@@ -668,14 +668,11 @@ export class YandexClient implements WaveColorProvider, LikeProvider, AlbumShort
     }
   }
 
-  /** свежая прямая ссылка из готового DownloadInfo (пере-подписывается каждый вызов). */
+  /** свежая прямая ссылка из готового DownloadInfo (пере-подписывается каждый вызов:
+   * lib getDirectLink() всегда заново забирает info-XML, кэша не читает). */
   async directLinkFromInfo(info: DownloadInfo): Promise<string | null> {
     try {
-      return await this.withRetry(async () => {
-        const libInfo = info as unknown as LibDownloadInfo;
-        libInfo.directLink = undefined; // сбрасываем кэш — нужна свежая подпись (ссылка живёт ~минуту)
-        return await libInfo.getDirectLink();
-      });
+      return await this.withRetry(async () => (info as unknown as LibDownloadInfo).getDirectLink());
     } catch (e) {
       log.error(`ошибка buildDirectLink: ${e}`);
       return null;

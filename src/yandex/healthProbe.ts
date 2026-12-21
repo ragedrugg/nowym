@@ -282,7 +282,6 @@ export async function probeApiHealth(deps: HealthProbeDeps, opts: ApiHealthProbe
       const chosen = selectDownloadInfo(infos as any, "best") as unknown as LibDownloadInfo | null;
       if (chosen) {
         try {
-          chosen.directLink = undefined;
           lossyLink = await chosen.getDirectLink();
         } catch {
           lossyLink = null;
