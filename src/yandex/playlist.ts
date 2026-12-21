@@ -60,7 +60,8 @@ export async function getPlaylistShort(
 
 /** плейлист как AlbumData (переиспользует всю инфру AlbumService: chunked
  *  download/send/retry/resume) — owner из URL, kind = id плейлиста внутри owner. */
-/** strict — только для шапки плейлиста (лс): сбой Яндекса ≠ «плейлист не найден». */
+/** strict — сбой Яндекса ≠ «плейлист не найден»: и в шапке, и в резолве треков
+ * (иначе недоступный Яндекс выглядит как пустой/битый плейлист). */
 export async function getPlaylist(
   c: LibRunners,
   owner: string,
@@ -82,7 +83,8 @@ export async function getPlaylist(
     // POST с телом (не query) — id одним запросом, без постраничного чанкинга.
     // ponytail: для плейлистов в тысячи треков стоит бить на пачки, если
     // вообще станет проблемой — для личной библиотеки это не размер.
-    const fetched = await c.withLib(`getPlaylist tracks(${idsToFetch.length})`, [] as YaTrack[], async (lib) => {
+    const run = opts.strict ? c.withLibStrict : c.withLib;
+    const fetched = await run(`getPlaylist tracks(${idsToFetch.length})`, [] as YaTrack[], async (lib) => {
       return (await lib.tracks(idsToFetch)) as unknown as YaTrack[];
     });
     for (const t of fetched) if (t?.id !== undefined) byId.set(String(t.id), t);

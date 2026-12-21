@@ -217,7 +217,16 @@ export function createHttpApp(deps: HttpDeps): HttpApp {
   };
 
   const handler = (req: IncomingMessage, res: ServerResponse): void => {
-    const url = new URL(req.url ?? "/", "http://localhost");
+    // request-target пишет клиент: «////» и подобное не парсятся в URL, а throw
+    // внутри листенера — uncaughtException → exit(1) в main: один битый GET
+    // снаружи перезапускал бота. Отвечаем 400 и живём дальше.
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://localhost");
+    } catch {
+      res.writeHead(400).end();
+      return;
+    }
 
     if (!deps.localApi && req.method === "POST" && url.pathname === deps.webhookPath) {
       // пустой WEBHOOK_SECRET → secretMatches=false → 401 на любой POST

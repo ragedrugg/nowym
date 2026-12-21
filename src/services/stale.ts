@@ -7,7 +7,7 @@ import { createInterruptibleSleep } from "../infra/async.ts";
 import { getLogger } from "../infra/logging.ts";
 import type { CacheDb } from "../storage/cache.ts";
 import type { UsersDb } from "../storage/users.ts";
-import type { YandexClient } from "../yandex/client.ts";
+import { losslessUrlPicker, type YandexClient } from "../yandex/client.ts";
 import { buildTrackMetadata, enrichMetadataFromAlbum, trackIsTooLong } from "../yandex/metadata.ts";
 import type { CacheMetadata, CacheService } from "./cache.ts";
 
@@ -113,45 +113,82 @@ export class StaleRefresher {
       const trackId = entry.track_id;
       const quality = entry.quality;
       try {
-        const track = await yandex.getTrackById(Number(trackId));
-        if (!track) {
-          await this.deps.cacheDb.touchStale(trackId, quality);
-          continue;
-        }
-        if (trackIsTooLong(track)) {
-          log.debug(`[stale] трек ${trackId} длинный — пропуск`);
-          await this.deps.cacheDb.touchStale(trackId, quality);
-          continue;
-        }
-        let metadata: CacheMetadata = buildTrackMetadata(track);
-        metadata = (await enrichMetadataFromAlbum(metadata, track, yandex)) as CacheMetadata;
-        const info = await yandex.getBestDownloadInfo(track);
-        if (info === null) {
-          await this.deps.cacheDb.touchStale(trackId, quality);
-          continue;
-        }
-        metadata.codec = info.codec;
-        metadata.bitrate_kbps = info.bitrateInKbps;
-        // directLinkFromInfo(info), а не getDownloadUrl(track) — второй сам
-        // внутри заново дёргает getBestDownloadInfo, т.е. до 4х round-trip'ов
-        // за download-info на один трек вместо одного (см. albums.ts — там уже так).
-        const fileId = await this.deps.cacheService.downloadAndCacheTrack(
-          trackId,
-          () => yandex.directLinkFromInfo(info),
-          metadata,
-          info.codec,
-          quality,
-        );
-        if (fileId === null) {
-          await this.deps.cacheDb.touchStale(trackId, quality);
-          continue;
-        }
-        refreshed++;
+        if ((await this.refreshEntry(yandex, trackId, quality)) !== null) refreshed++;
       } catch (e) {
         log.warning(`[stale] ошибка трек ${trackId}: ${e}`);
         await this.deps.cacheDb.touchStale(trackId, quality).catch(() => {});
       }
     }
     log.info(`[stale] перезалито ${refreshed}/${stale.length}`);
+  }
+
+  /** одна пустышка: заливает вариант СВОЕГО тира (economy — ≤192, lossless —
+   * get-file-info), иначе в тире окажется чужой файл. null — не вышло или тир
+   * здесь не пересобирается; вызывающий двигает updated_at и идёт дальше. */
+  private async refreshEntry(yandex: YandexClient, trackId: string, quality: string): Promise<string | null> {
+    const touch = () => this.deps.cacheDb.touchStale(trackId, quality);
+
+    // тиры эффектов (nightcore/speed/slow) собираются ffmpeg-трансформом в
+    // inline/ensure.ts: обычная закачка подложила бы в тир оригинал без эффекта.
+    if (quality !== "lossy" && quality !== "economy" && quality !== "lossless") {
+      log.debug(`[stale] тир ${quality} трека ${trackId} собирается эффектом — пропуск`);
+      await touch();
+      return null;
+    }
+
+    const track = await yandex.getTrackById(Number(trackId));
+    if (!track) {
+      await touch();
+      return null;
+    }
+    if (trackIsTooLong(track)) {
+      log.debug(`[stale] трек ${trackId} длинный — пропуск`);
+      await touch();
+      return null;
+    }
+    let metadata: CacheMetadata = buildTrackMetadata(track);
+    metadata = (await enrichMetadataFromAlbum(metadata, track, yandex)) as CacheMetadata;
+
+    // lossless-тир: raw flac через get-file-info. Нет Plus/lossless-источника →
+    // откладываем; фолбэка в lossy нет — mp3 в тире lossless и есть порча тира.
+    if (quality === "lossless") {
+      const ll = await yandex.getLosslessDownload(track);
+      if (ll !== null) {
+        const fileId = await this.deps.cacheService.downloadAndCacheTrack(
+          trackId,
+          losslessUrlPicker(ll, () => yandex.getLosslessDownload(track)),
+          { ...metadata, codec: ll.codec, bitrate_kbps: ll.bitrate },
+          ll.codec ?? "flac",
+          quality,
+        );
+        if (fileId !== null) return fileId;
+        log.warning(`[stale] lossless трека ${trackId} не залился — отложен`);
+      }
+      await touch();
+      return null;
+    }
+
+    const info = await yandex.getBestDownloadInfo(track, quality === "economy" ? "economy" : "best");
+    if (info === null) {
+      await touch();
+      return null;
+    }
+    metadata.codec = info.codec;
+    metadata.bitrate_kbps = info.bitrateInKbps;
+    // directLinkFromInfo(info), а не getDownloadUrl(track) — второй сам
+    // внутри заново дёргает getBestDownloadInfo, т.е. до 4х round-trip'ов
+    // за download-info на один трек вместо одного (см. albums.ts — там уже так).
+    const fileId = await this.deps.cacheService.downloadAndCacheTrack(
+      trackId,
+      () => yandex.directLinkFromInfo(info),
+      metadata,
+      info.codec,
+      quality,
+    );
+    if (fileId === null) {
+      await touch();
+      return null;
+    }
+    return fileId;
   }
 }

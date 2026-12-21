@@ -154,9 +154,12 @@ export class AuthService {
         s.YANDEX_OAUTH_CLIENT_ID,
         s.YANDEX_OAUTH_CLIENT_SECRET,
       );
-      await this.usersDb.save(userId, token.accessToken!, token.refreshToken || refreshToken, token.expiresIn ?? null);
+      // accessToken в либе необязателен: ответ без него — не токен; старую рабочую
+      // пару им не затираем, считаем refresh не удавшимся
+      if (!token.accessToken) throw new Error("ответ refresh без access_token");
+      await this.usersDb.save(userId, token.accessToken, token.refreshToken || refreshToken, token.expiresIn ?? null);
       log.info(`access обновлён для ${userId}`);
-      return token.accessToken!;
+      return token.accessToken;
     } catch (e) {
       log.warning(`refresh для ${userId} не сработал: ${e}`);
       return null;
@@ -217,7 +220,12 @@ export class AuthService {
           return;
         }
 
-        await this.usersDb.save(userId, token.accessToken!, token.refreshToken ?? null, token.expiresIn ?? null);
+        if (!token.accessToken) {
+          log.error(`device flow для ${userId}: ответ без access_token`);
+          await onFailure(userId, LOGIN_INTERNAL_FAILED);
+          return;
+        }
+        await this.usersDb.save(userId, token.accessToken, token.refreshToken ?? null, token.expiresIn ?? null);
         if (entry.cancelled) return;
         log.info(`авторизация ок для ${userId}`);
         await onSuccess(userId);

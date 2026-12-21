@@ -15,11 +15,8 @@ import type {
   TelegramWebAppInfo as WebAppInfo,
 } from "@gramio/types";
 import { type Bot, FormattableMap, TelegramError } from "gramio";
-import { getLogger } from "../infra/logging.ts";
 import { LRUMap } from "../infra/lruMap.ts";
 import { emojiForIcon } from "./iconSet.ts";
-
-const log = getLogger("bot.richui");
 
 // В типах GramIO пропущены строка и массив из определения RichText в Bot API.
 type Wire<T> = [T] extends [TelegramRichText] ? RichText : T extends object ? { [K in keyof T]: Wire<T[K]> } : T;

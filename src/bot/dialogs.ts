@@ -607,10 +607,16 @@ export function buildMenuDialog(bot: Bot, container: Container): Dialog {
     },
     keyboard: Group(
       [
-        Url({
-          ...chrome("➡️", "▸", MENU_BTN.continueLogin, "success"),
-          url: (rc) => ld(rc.data).login?.verificationUrl ?? "https://music.yandex",
-        }),
+        Group(
+          [
+            Url({
+              ...chrome("➡️", "▸", MENU_BTN.continueLogin, "success"),
+              url: (rc) => ld(rc.data).login?.verificationUrl ?? "https://music.yandex",
+            }),
+          ],
+          // без verification_url кнопка вести некуда (окно рисуется и на «готовлю вход…»)
+          { width: 1, when: (rc) => Boolean(ld(rc.data).login?.verificationUrl) },
+        ),
         actBtn("❌", "✕", MENU_BTN.cancel, "cancel_login", onCancelLogin, "danger"),
       ],
       { width: 1 },

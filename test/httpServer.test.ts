@@ -128,6 +128,33 @@ describe("webhook", () => {
   });
 });
 
+describe("request-target", () => {
+  it("битый target («////», «//») → 400, сервер жив (раньше uncaughtException → exit(1))", async () => {
+    const uncaught: unknown[] = [];
+    const onUncaught = (e: unknown) => uncaught.push(e);
+    process.on("uncaughtException", onUncaught);
+    try {
+      const { port, get } = await start(baseDeps());
+      const raw = (path: string) =>
+        new Promise<number>((resolve, reject) => {
+          const req = request({ host: "127.0.0.1", port, path }, (res) => {
+            res.resume();
+            res.on("end", () => resolve(res.statusCode ?? 0));
+          });
+          req.on("error", reject);
+          req.end();
+        });
+      assert.equal(await raw("////"), 400);
+      assert.equal(await raw("//"), 400);
+      assert.equal((await get("/now-playing", { authorization: "Bearer np-token" })).status, 200);
+      await new Promise((r) => setImmediate(r));
+      assert.deepEqual(uncaught, []);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+  });
+});
+
 describe("now-playing auth", () => {
   it("токен не задан → 401 disabled", async () => {
     const { get } = await start(baseDeps({ nowPlayingToken: "" }));

@@ -155,6 +155,28 @@ test("радио-окно: варианты по два в ряд, текуще�
   assert.ok(kb.flat().filter((b) => b.style === "success").length >= 1, "текущий пункт подсвечен");
 });
 
+test("окно логина: без verification_url кнопки «продолжить» нет, с ним — есть", async () => {
+  const dialog = buildMenuDialog({} as Bot, {} as Container);
+  const labels = async (dialogData: unknown) =>
+    (await dialog.getWindow("login").keyboard!.renderKeyboard({ data: { dialogData }, manager: {} } as never))
+      .flat()
+      .map((b) => b.text);
+  // «готовлю вход…» — вести некуда, кнопка смотрела на music.yandex
+  const prepping = await labels({});
+  assert.ok(!prepping.some((t) => t.includes("продолжить")), prepping.join("|"));
+  assert.ok(
+    prepping.some((t) => t.includes("отмена")),
+    prepping.join("|"),
+  );
+  const noUrl = await labels({ login: { userCode: "ABCD" } });
+  assert.ok(!noUrl.some((t) => t.includes("продолжить")), noUrl.join("|"));
+  const withUrl = await labels({ login: { userCode: "ABCD", verificationUrl: "https://x" } });
+  assert.ok(
+    withUrl.some((t) => t.includes("продолжить")),
+    withUrl.join("|"),
+  );
+});
+
 test("тумблер rich-оформление: переключает значение, сбрасывает кэш, ре-рендер", async () => {
   for (const [start, expected] of [
     [true, false],
