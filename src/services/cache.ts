@@ -369,9 +369,11 @@ export class CacheService {
     const done = new Promise<void>((r) => {
       doneResolve = r;
     });
+    const scheduleAbort = new AbortController();
     const finish = () => {
       if (!resolved) {
         resolved = true;
+        scheduleAbort.abort();
         doneResolve();
       }
     };
@@ -407,19 +409,14 @@ export class CacheService {
       }
     };
 
-    const tasks: Promise<void>[] = [];
-    for (let i = 0; i < maxAttempts; i++) {
-      tasks.push(attempt(i + 1));
-      if (resolved) break;
-      if (i < maxAttempts - 1) {
-        // Оставшийся таймер удерживает замыкание с winner даже после отправки файла.
-        const finished = await withTimeout(done, staggerMs).then(
-          () => true,
-          () => false,
-        );
-        if (finished) break;
-      }
-    }
+    // Планируем все волны сразу. Последовательное ожидание stagger через
+    // `await` на каждой итерации дрейфует под нагрузкой event loop: третья
+    // попытка могла не стартовать до ответа первой, хотя её задержка уже
+    // истекла. Независимые таймеры сохраняют stagger относительно общего
+    // момента старта и позволяют CDN-узлам действительно конкурировать.
+    const tasks: Promise<void>[] = Array.from({ length: maxAttempts }, (_, i) =>
+      sleep(i * staggerMs, scheduleAbort.signal).then(() => (resolved ? undefined : attempt(i + 1))),
+    );
     if (!resolved) {
       // withTimeout, а не голая Promise.race(done, sleep(...)) — race не чистит
       // таймер проигравшей ветки: заведённый bare sleep(90с) висел бы полные
