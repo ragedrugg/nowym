@@ -157,6 +157,13 @@ test("кнопки: inline-клавиатура → блок buttons, иконк
     },
     { type: "buttons", buttons: [{ text: "▶️ ▷ открыть", url: "https://music.yandex.ru/track/1" }] },
   ]);
+  // лайк: текст «♥» — запасной глиф той же иконки, с иконкой остаётся одно сердце
+  assert.deepEqual(
+    splitMarkup({
+      inline_keyboard: [[{ text: "♥", callback_data: "like:t:42", icon_custom_emoji_id: "HEART" }]],
+    }).buttons[0]?.buttons[0],
+    { text: [{ type: "custom_emoji", custom_emoji_id: "HEART", alternative_text: "•" }], callback_data: "like:t:42" },
+  );
   // не-inline и неизвестные rich клавиатуры остаются в запросе как есть
   assert.deepEqual(splitMarkup({ keyboard: [[{ text: "a" }]] }).rest.reply_markup, { keyboard: [[{ text: "a" }]] });
   assert.deepEqual(splitMarkup({ force_reply: true }).rest, { reply_markup: { force_reply: true } });

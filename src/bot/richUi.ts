@@ -243,8 +243,14 @@ interface WireButton {
  * (pay, callback_game): такую клавиатуру оставляем в запросе как есть. */
 export function richButton(b: WireButton): RichMessageButton | null {
   const icon = b.icon_custom_emoji_id;
+  // текст без букв и цифр (♥, ▷) — лишь запасной глиф той же иконки: с иконкой он не нужен,
+  // иначе кнопка лайка рисует два сердца
+  const label = /^[^\p{L}\p{N}]*$/u.test(b.text) ? "" : ` ${b.text}`;
   const text: RichText = icon
-    ? [{ type: "custom_emoji", custom_emoji_id: icon, alternative_text: emojiForIcon(icon) || "•" }, ` ${b.text}`]
+    ? [
+        { type: "custom_emoji", custom_emoji_id: icon, alternative_text: emojiForIcon(icon) || "•" },
+        ...(label ? [label] : []),
+      ]
     : b.text;
   // «link» у rich-кнопок разрешён только callback-кнопкам: стиль url-кнопки не переносим
   const style = b.callback_data !== undefined && b.style ? (b.style as RichMessageButton["style"]) : undefined;
