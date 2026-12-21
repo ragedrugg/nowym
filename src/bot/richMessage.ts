@@ -20,7 +20,7 @@ import {
 import { floodRetry } from "../infra/floodRetry.ts";
 import { getLogger } from "../infra/logging.ts";
 import { nowPlayingLinks, openTrackLink } from "./markup.ts";
-import { type RichMessageButton } from "./richUi.ts";
+import type { RichMessageButton } from "./richUi.ts";
 import { DEGRADED_NOTE } from "./texts.ts";
 
 const log = getLogger("bot.rich");
@@ -89,19 +89,19 @@ export function buildRichCardTrack(cardFileId: string, audio: RichAudio): Telegr
   const performer = audio.performer.trim().slice(0, MAX_AUDIO_TEXT);
   const duration = audio.durationSec !== null && Number.isFinite(audio.durationSec) ? Math.round(audio.durationSec) : 0;
   const blocks: TelegramInputRichBlock[] = [
-      { type: "photo", photo: { type: "photo", media: cardFileId } },
-      {
+    { type: "photo", photo: { type: "photo", media: cardFileId } },
+    {
+      type: "audio",
+      audio: {
         type: "audio",
-        audio: {
-          type: "audio",
-          media: audio.fileId,
-          title: audio.title.slice(0, MAX_AUDIO_TEXT),
-          ...(performer ? { performer } : {}),
-          ...(duration > 0 ? { duration } : {}),
-        },
-        ...(audio.degraded ? { caption: { text: richText(DEGRADED_NOTE) } } : {}),
+        media: audio.fileId,
+        title: audio.title.slice(0, MAX_AUDIO_TEXT),
+        ...(performer ? { performer } : {}),
+        ...(duration > 0 ? { duration } : {}),
       },
-    ];
+      ...(audio.degraded ? { caption: { text: richText(DEGRADED_NOTE) } } : {}),
+    },
+  ];
   return { blocks } satisfies TelegramInputRichMessage;
 }
 
@@ -110,7 +110,10 @@ export function buildRichCardTrack(cardFileId: string, audio: RichAudio): Telegr
 export function richTrackButtons(trackId: string, trackLayout: string): RichMessageButton[] {
   if (trackLayout === "none") return [];
   const open = openTrackLink(trackId);
-  return [{ text: "♥", callback_data: `like:t:${trackId}` }, { text: open.label, url: open.url }];
+  return [
+    { text: "♥", callback_data: `like:t:${trackId}` },
+    { text: open.label, url: open.url },
+  ];
 }
 
 /** Кнопки карточки «что играет» — те же ссылки, что у nowPlayingMarkup. */
@@ -121,7 +124,10 @@ export function richNowPlayingButtons(trackId: string | number, botUsername: str
 /** rich_message + кнопки последним блоком (вместо reply_markup); старые кнопки заменяются.
  * RichMessageButton — «проводной» тип из richUi (текст кнопки может быть строкой);
  * единственный каст — блок buttons под неполный тип @gramio/types. */
-export function withRichButtons(rich: TelegramInputRichMessage, buttons: RichMessageButton[]): TelegramInputRichMessage {
+export function withRichButtons(
+  rich: TelegramInputRichMessage,
+  buttons: RichMessageButton[],
+): TelegramInputRichMessage {
   const content = (rich.blocks ?? []).filter((b) => b.type !== "buttons");
   if (!buttons.length) return content.length === (rich.blocks ?? []).length ? rich : { ...rich, blocks: content };
   return { ...rich, blocks: [...content, { type: "buttons", buttons } as unknown as TelegramInputRichBlock] };
@@ -144,10 +150,7 @@ export function isApiError(e: unknown): boolean {
 }
 
 /** Отправка rich_message (уже с кнопками) в цель; бросает при сбое, «not modified» = успех. */
-export function makeRichSend(
-  bot: Bot,
-  target: RichTarget,
-): (rich: TelegramInputRichMessage) => Promise<void> {
+export function makeRichSend(bot: Bot, target: RichTarget): (rich: TelegramInputRichMessage) => Promise<void> {
   return async (rich_message) => {
     try {
       if (target.kind === "chat") {
@@ -241,7 +244,8 @@ export function chatRichSenders(
   fallback: (got: FallbackInput) => Promise<void>;
 } {
   return {
-    sendRich: (rich) => makeRichSend(bot, { kind: "chat", chatId })(withRichButtons(rich, richTrackButtons(o.trackId, o.trackLayout))),
+    sendRich: (rich) =>
+      makeRichSend(bot, { kind: "chat", chatId })(withRichButtons(rich, richTrackButtons(o.trackId, o.trackLayout))),
     fallback: async ({ cardFileId, audio }) => {
       if (cardFileId) {
         // обычная клавиатура: richUi соберёт из неё блок buttons, если rich не отвергло API

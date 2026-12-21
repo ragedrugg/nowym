@@ -27,7 +27,7 @@ import { SettingsDb, type UserSettings } from "../storage/settings.ts";
 import { UsersDb } from "../storage/users.ts";
 import { TaggingService } from "../tagging/service.ts";
 import { type YandexClient, YandexClientFactory } from "../yandex/client.ts";
-import { RICH_INLINE_OFF_FLAG, RICH_INLINE_OFF_TTL_MS, inlineRichButtonsOff, richInlineRollback } from "./richUi.ts";
+import { inlineRichButtonsOff, RICH_INLINE_OFF_FLAG, RICH_INLINE_OFF_TTL_MS, richInlineRollback } from "./richUi.ts";
 import { ChannelSender } from "./telegramSender.ts";
 
 const log = getLogger("bot.container");

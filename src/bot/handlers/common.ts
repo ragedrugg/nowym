@@ -11,13 +11,7 @@ import { buildCardImage, mintCardFileId } from "../cardBuilder.ts";
 import type { Container } from "../container.ts";
 import { startLogin } from "../dialogs.ts";
 import { nowPlayingMarkup } from "../markup.ts";
-import {
-  errText,
-  isApiError,
-  makeRichSend,
-  richNowPlayingButtons,
-  withRichButtons,
-} from "../richMessage.ts";
+import { errText, isApiError, makeRichSend, richNowPlayingButtons, withRichButtons } from "../richMessage.ts";
 import { say } from "../safeApi.ts";
 import {
   ALREADY_SENDING,
@@ -193,7 +187,10 @@ async function renderNowPlayingLocked(
       try {
         // кнопки — блоком внутри rich_message; обычная клавиатура — только если API отказал
         await makeRichSend(bot, { kind: "chat", chatId })(
-          withRichButtons({ blocks: [{ type: "photo", photo: { type: "photo", media: card.fileId } }] }, richNowPlayingButtons(track.id!, container.botUsername)),
+          withRichButtons(
+            { blocks: [{ type: "photo", photo: { type: "photo", media: card.fileId } }] },
+            richNowPlayingButtons(track.id!, container.botUsername),
+          ),
         );
       } catch (e) {
         if (!isApiError(e) || ![400, 404].includes(Number((e as { code?: number }).code))) throw e;

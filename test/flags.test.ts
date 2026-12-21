@@ -2,8 +2,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { RICH_INLINE_OFF_FLAG, RICH_INLINE_OFF_TTL_MS } from "../src/bot/richUi.ts";
-import { usersPool } from "../src/storage/pool.ts";
 import { BotFlagsDb } from "../src/storage/flags.ts";
+import { usersPool } from "../src/storage/pool.ts";
 
 type Call = { sql: string; params: unknown[] | undefined };
 
@@ -54,7 +54,10 @@ test("set: параметризованный UPSERT (обновляет value �
   await new BotFlagsDb().set("rich_inline_off", "1");
   assert.equal(calls.length, 1);
   assert.match(calls[0]?.sql ?? "", /INSERT INTO bot_flags \(key, value, updated_at\)/);
-  assert.match(calls[0]?.sql ?? "", /ON CONFLICT \(key\) DO UPDATE SET\s+value\s+= EXCLUDED\.value,\s+updated_at = NOW\(\)/);
+  assert.match(
+    calls[0]?.sql ?? "",
+    /ON CONFLICT \(key\) DO UPDATE SET\s+value\s+= EXCLUDED\.value,\s+updated_at = NOW\(\)/,
+  );
   assert.deepEqual(calls[0]?.params, ["rich_inline_off", "1"]);
 });
 

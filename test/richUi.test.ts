@@ -7,6 +7,8 @@ import {
   adoptInlineResult,
   inlineRichButtons,
   inlineRichButtonsOff,
+  installRichUi,
+  type RichUiOptions,
   resetRichUiState,
   richChosenWithoutId,
   richInlineRollback,
@@ -14,8 +16,6 @@ import {
   richUiScope,
   splitMarkup,
   uiBlocks,
-  installRichUi,
-  type RichUiOptions,
 } from "../src/bot/richUi.ts";
 import { helpText, trackRootText } from "../src/bot/texts.ts";
 import type { UserSettings } from "../src/storage/settings.ts";
@@ -36,12 +36,24 @@ function fakeBot(o: RichUiOptions = {}, handlers: Record<string, (p: Record<stri
     // как Bot API: результат — data.result, ошибка — TelegramError
     return { message_id: 7, chat: { id: params.chat_id ?? 1 } };
   };
-  const api = new Proxy({}, { get: (_, method) => (params: Record<string, unknown>) => respond(String(method), params) });
-  type Hook = (ctx: { method: string; params: Record<string, unknown> }, next: () => Promise<unknown>) => Promise<unknown>;
+  const api = new Proxy(
+    {},
+    { get: (_, method) => (params: Record<string, unknown>) => respond(String(method), params) },
+  );
+  type Hook = (
+    ctx: { method: string; params: Record<string, unknown> },
+    next: () => Promise<unknown>,
+  ) => Promise<unknown>;
   let hook!: Hook;
-  const bot = { api, onApiCall: (_methods: unknown, h: Hook) => void (hook = h) } as unknown as Bot;
+  const bot = {
+    api,
+    onApiCall: (_methods: unknown, h: Hook) => {
+      hook = h;
+    },
+  } as unknown as Bot;
   installRichUi(bot, o);
-  const call = (method: string, params: Record<string, unknown>) => hook({ method, params }, () => respond(method, params));
+  const call = (method: string, params: Record<string, unknown>) =>
+    hook({ method, params }, () => respond(method, params));
   return { call, calls, at: (i: number) => calls[i] as Call };
 }
 
@@ -129,12 +141,15 @@ test("старый API: один отказ и обычный текст; 429, 5
     ["sendRichMessage", "sendMessage", "sendMessage"],
   );
   for (const status of [429, 502, 0]) {
-    const api = fakeBot({}, {
-      sendRichMessage: () => {
-        if (!status) throw Error("offline");
-        return Response.json({ ok: false, error_code: status, description: "flood" }, { status });
+    const api = fakeBot(
+      {},
+      {
+        sendRichMessage: () => {
+          if (!status) throw Error("offline");
+          return Response.json({ ok: false, error_code: status, description: "flood" }, { status });
+        },
       },
-    });
+    );
     await assert.rejects(api.call("sendMessage", params), status ? TelegramError : /offline/);
     assert.equal(api.calls.length, 1);
   }
@@ -171,7 +186,10 @@ test("inline: готовый трек, ссылка на альбом и зам�
     richRequest("editMessageMedia", { inline_message_id: "xyz", media: { type: "photo", media: "PHOTO" } })?.method,
     "editMessageText",
   );
-  assert.equal(richRequest("sendPhoto", { chat_id: 1, photo: "PHOTO", reply_markup: { inline_keyboard: [] } } as never)?.method, "sendRichMessage");
+  assert.equal(
+    richRequest("sendPhoto", { chat_id: 1, photo: "PHOTO", reply_markup: { inline_keyboard: [] } } as never)?.method,
+    "sendRichMessage",
+  );
   assert.equal(richRequest("sendAudio", { chat_id: -100, audio: "FILE" }), null);
 });
 test("итог выгрузки: счётчик, время и свёрнутый список пропусков", () => {
@@ -227,7 +245,11 @@ test("на проводе: sendMessage/sendPhoto/sendAudio → sendRichMessage �
     (api.at(0).params.rich_message as { blocks: { type: string }[] }).blocks.map((b) => b.type),
     ["paragraph", "buttons", "buttons"],
   );
-  await api.call("sendPhoto", { chat_id: 1, photo: "PHOTO", reply_markup: { inline_keyboard: [[{ text: "a", url: "u" }]] } });
+  await api.call("sendPhoto", {
+    chat_id: 1,
+    photo: "PHOTO",
+    reply_markup: { inline_keyboard: [[{ text: "a", url: "u" }]] },
+  });
   assert.equal(api.at(1).method, "sendRichMessage");
   assert.deepEqual(
     (api.at(1).params.rich_message as { blocks: { type: string }[] }).blocks.map((b) => b.type),
@@ -246,7 +268,10 @@ test("editMessageReplyMarkup: rich-сообщение → editMessageText с п�
   });
   assert.equal(api.at(1).method, "editMessageText");
   assert.deepEqual(api.at(1).params.rich_message, {
-    blocks: [{ type: "paragraph", text: "качаю" }, { type: "buttons", buttons: [{ text: "стоп", callback_data: "x" }] }],
+    blocks: [
+      { type: "paragraph", text: "качаю" },
+      { type: "buttons", buttons: [{ text: "стоп", callback_data: "x" }] },
+    ],
   });
   assert.ok(!("reply_markup" in api.at(1).params));
   // повторная правка: кнопки заменяются, а не добавляются
@@ -266,7 +291,9 @@ test("inline: кнопки выдачи — блоком; выбранный р�
   const kb = { inline_keyboard: [[{ text: "качаю…", callback_data: "load:1" }]] };
   const out = richRequest("answerInlineQuery", {
     results: [{ id: "tm:1", type: "article", input_message_content: { message_text: "⏳" }, reply_markup: kb }],
-  }) as { params: { results: { reply_markup?: unknown; input_message_content: { rich_message: { blocks: unknown[] } } }[] } };
+  }) as {
+    params: { results: { reply_markup?: unknown; input_message_content: { rich_message: { blocks: unknown[] } } }[] };
+  };
   assert.equal(out.params.results[0]?.reply_markup, undefined);
   assert.deepEqual(out.params.results[0]?.input_message_content.rich_message.blocks.at(-1), {
     type: "buttons",
@@ -280,10 +307,10 @@ test("inline: кнопки выдачи — блоком; выбранный р�
   // до chosen содержимое сообщения неизвестно
   assert.equal(edit(), null);
   adoptInlineResult("tm:1", "IM");
-  assert.deepEqual(
-    (edit() as { params: { rich_message: { blocks: unknown[] } } }).params.rich_message.blocks,
-    [{ type: "paragraph", text: ["⏳"] }, { type: "buttons", buttons: [{ text: "снова", callback_data: "load:2" }] }],
-  );
+  assert.deepEqual((edit() as { params: { rich_message: { blocks: unknown[] } } }).params.rich_message.blocks, [
+    { type: "paragraph", text: ["⏳"] },
+    { type: "buttons", buttons: [{ text: "снова", callback_data: "load:2" }] },
+  ]);
 });
 
 test("inline: chosen без inline_message_id для результата с rich-кнопками → обычная клавиатура + откат сохранён", async () => {
@@ -314,7 +341,10 @@ test("inline: chosen без inline_message_id для результата с ric
   const off = richRequest("answerInlineQuery", { results }) as { params: { results: { reply_markup?: unknown }[] } };
   assert.deepEqual(off.params.results[0]?.reply_markup, kb, "обычная клавиатура на месте");
   assert.ok(!JSON.stringify(off).includes('"type":"buttons"'), "rich-кнопок нет");
-  assert.equal(richRequest("sendMessage", { chat_id: 1, text: "меню", reply_markup: menuKb })?.method, "sendRichMessage");
+  assert.equal(
+    richRequest("sendMessage", { chat_id: 1, text: "меню", reply_markup: menuKb })?.method,
+    "sendRichMessage",
+  );
   // сбой сохранения отката не мешает остальному (только лог)
   resetRichUiState();
   richInlineRollback(async () => {
@@ -368,10 +398,16 @@ test("выключатель rich: inline-запрос и правки inline-с
 });
 
 test("API отказал rich с кнопками → запрос уходит обычным текстом с клавиатурой", async () => {
-  const api = fakeBot({}, {
-    sendRichMessage: () =>
-      Response.json({ ok: false, error_code: 400, description: "Bad Request: CUSTOM_EMOJI_INVALID" }, { status: 400 }),
-  });
+  const api = fakeBot(
+    {},
+    {
+      sendRichMessage: () =>
+        Response.json(
+          { ok: false, error_code: 400, description: "Bad Request: CUSTOM_EMOJI_INVALID" },
+          { status: 400 },
+        ),
+    },
+  );
   await api.call("sendMessage", { chat_id: 1, text: "меню", reply_markup: menuKb });
   assert.deepEqual(
     api.calls.map((c) => c.method),
@@ -379,10 +415,16 @@ test("API отказал rich с кнопками → запрос уходит 
   );
   assert.deepEqual(api.at(1).params.reply_markup, menuKb);
   // «not modified» и прочие ошибки самого сообщения повторять не надо
-  const same = fakeBot({}, {
-    editMessageText: () =>
-      Response.json({ ok: false, error_code: 400, description: "Bad Request: message is not modified" }, { status: 400 }),
-  });
+  const same = fakeBot(
+    {},
+    {
+      editMessageText: () =>
+        Response.json(
+          { ok: false, error_code: 400, description: "Bad Request: message is not modified" },
+          { status: 400 },
+        ),
+    },
+  );
   await assert.rejects(
     same.call("editMessageText", { chat_id: 1, message_id: 7, text: "тот же", reply_markup: menuKb }),
     (e: unknown) => e instanceof TelegramError && e.code === 400,
@@ -393,7 +435,11 @@ test("API отказал rich с кнопками → запрос уходит 
 test("загрузка файла (не file_id) rich не умеет — уходит как есть", async () => {
   const api = fakeBot();
   const file = new Blob(["x"]);
-  await api.call("sendPhoto", { chat_id: 1, photo: file, reply_markup: { inline_keyboard: [[{ text: "a", url: "u" }]] } });
+  await api.call("sendPhoto", {
+    chat_id: 1,
+    photo: file,
+    reply_markup: { inline_keyboard: [[{ text: "a", url: "u" }]] },
+  });
   assert.equal(api.at(0).method, "sendPhoto");
   assert.ok(api.at(0).params.photo === file, "тело файла не сериализуется");
 });

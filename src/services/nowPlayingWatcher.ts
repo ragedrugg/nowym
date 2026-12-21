@@ -12,8 +12,8 @@ import {
   type Track as LibTrack,
   RealtimeClient,
   type RealtimeOptions,
-  type YnisonState,
   YnisonDeviceDisplacedError,
+  type YnisonState,
   YnisonUnauthorizedError,
 } from "@dvxch/yandex-music";
 import { createInterruptibleSleep, withTimeout } from "../infra/async.ts";
@@ -24,7 +24,7 @@ import { normalizeCoverUrl } from "../yandex/media.ts";
 import { formatArtists } from "../yandex/metadata.ts";
 import type { YaTrack } from "../yandex/types.ts";
 import { trackUrl } from "../yandex/urls.ts";
-import { liveProgressMs, type CurrentTrack } from "../yandex/ynison.ts";
+import { type CurrentTrack, liveProgressMs } from "../yandex/ynison.ts";
 
 const log = getLogger("services.now_playing");
 

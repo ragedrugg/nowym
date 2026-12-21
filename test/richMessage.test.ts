@@ -125,7 +125,10 @@ test("richTrackButtons: none => пусто; иначе ♥ + «открыть» 
 test("withRichButtons: кнопки последним блоком, старые buttons заменяются; без кнопок rich не меняется", () => {
   const base = rich();
   const first = withRichButtons(base, richTrackButtons("77", "button"));
-  assert.deepEqual(first.blocks?.map((b) => b.type), ["photo", "audio", "buttons"]);
+  assert.deepEqual(
+    first.blocks?.map((b) => b.type),
+    ["photo", "audio", "buttons"],
+  );
   const again = withRichButtons(first, richTrackButtons("78", "button"));
   assert.equal(again.blocks?.filter((b) => b.type === "buttons").length, 1);
   assert.ok(JSON.stringify(again).includes("like:t:78") && !JSON.stringify(again).includes("like:t:77"));
@@ -320,10 +323,7 @@ test("chatRichSenders.sendRich: один sendRichMessage с chat_id и кноп�
   assert.equal(at(calls, 0).params.chat_id, 10);
   assert.equal("reply_markup" in at(calls, 0).params, false);
   assert.ok(JSON.stringify(at(calls, 0).params.rich_message).includes("like:t:77"));
-  assert.equal(
-    (at(calls, 0).params.rich_message as { blocks: { type: string }[] }).blocks.at(-1)?.type,
-    "buttons",
-  );
+  assert.equal((at(calls, 0).params.rich_message as { blocks: { type: string }[] }).blocks.at(-1)?.type, "buttons");
 });
 
 test("chatRichSenders.fallback: sendPhoto (карточка + start=track_) затем sendAudio", async () => {

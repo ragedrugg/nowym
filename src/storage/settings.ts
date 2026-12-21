@@ -118,9 +118,7 @@ export class SettingsDb {
     await usersPool.query(
       "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS rich_messages BOOLEAN NOT NULL DEFAULT FALSE",
     );
-    await usersPool.query(
-      "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS rich_ui BOOLEAN NOT NULL DEFAULT TRUE",
-    );
+    await usersPool.query("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS rich_ui BOOLEAN NOT NULL DEFAULT TRUE");
   }
 
   async get(userId: number): Promise<UserSettings> {

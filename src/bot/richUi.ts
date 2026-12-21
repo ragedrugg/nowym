@@ -4,19 +4,19 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type {
   TelegramCopyTextButton as CopyTextButton,
+  TelegramLoginUrl as LoginUrl,
+  TelegramMessageEntity as MessageEntity,
+  TelegramSwitchInlineQueryChosenChat as SwitchInlineQueryChosenChat,
   TelegramInputRichBlock,
   TelegramInputRichBlockButtons,
   TelegramInputRichMessage,
-  TelegramLoginUrl as LoginUrl,
-  TelegramMessageEntity as MessageEntity,
   TelegramRichMessageButton,
   TelegramRichText,
-  TelegramSwitchInlineQueryChosenChat as SwitchInlineQueryChosenChat,
   TelegramWebAppInfo as WebAppInfo,
 } from "@gramio/types";
 import { type Bot, FormattableMap, TelegramError } from "gramio";
-import { LRUMap } from "../infra/lruMap.ts";
 import { getLogger } from "../infra/logging.ts";
+import { LRUMap } from "../infra/lruMap.ts";
 import { emojiForIcon } from "./iconSet.ts";
 
 const log = getLogger("bot.richui");
@@ -39,6 +39,7 @@ type InputRichBlock = Wire<TelegramInputRichBlock>;
 type InputRichBlockButtons = Wire<TelegramInputRichBlockButtons>;
 type InputRichMessage = Wire<TelegramInputRichMessage>;
 type RichMessageButton = Wire<TelegramRichMessageButton>;
+
 export type { InputRichBlock, InputRichBlockButtons, InputRichMessage, RichMessageButton };
 
 // На границе GramIO уже раскрыл FormattableString в текст и UTF-16 offsets.
@@ -280,7 +281,8 @@ export function richButton(b: WireButton): RichMessageButton | null {
   if (b.switch_inline_query !== undefined) return { ...base, switch_inline_query: b.switch_inline_query };
   if (b.switch_inline_query_current_chat !== undefined)
     return { ...base, switch_inline_query_current_chat: b.switch_inline_query_current_chat };
-  if (b.switch_inline_query_chosen_chat !== undefined) return { ...base, switch_inline_query_chosen_chat: b.switch_inline_query_chosen_chat };
+  if (b.switch_inline_query_chosen_chat !== undefined)
+    return { ...base, switch_inline_query_chosen_chat: b.switch_inline_query_chosen_chat };
   if (b.copy_text !== undefined) return { ...base, copy_text: b.copy_text };
   return null;
 }
@@ -492,7 +494,7 @@ const METHODS = [
 export function installRichUi(bot: Bot, o: RichUiOptions = {}) {
   let unsupportedUntil = 0;
   const passthrough = new WeakSet<object>();
-  const enabled = async (method: string, p: Params): Promise<boolean> => {
+  const enabled = async (p: Params): Promise<boolean> => {
     if (typeof p.chat_id === "number" && p.chat_id > 0 && o.richForChat) {
       // сбой чтения настройки не должен ломать отправку
       try {
@@ -517,7 +519,7 @@ export function installRichUi(bot: Bot, o: RichUiOptions = {}) {
     if (method === "sendAudio" && typeof p.audio !== "string") return next();
     if (method === "sendPhoto" && typeof p.photo !== "string") return next();
     if (method === "editMessageMedia" && typeof p.media?.media !== "string") return next();
-    if (!(await enabled(method, p))) return next();
+    if (!(await enabled(p))) return next();
     // на этой границе FormattableString ещё не раскрыт в текст и entities (в методах без
     // форматируемых полей его и не бывает — берём params как есть)
     const formatted = FormattableMap[method]?.({ ...params } as never) ?? p;

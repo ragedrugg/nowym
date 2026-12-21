@@ -24,7 +24,13 @@ import type { Bot } from "gramio";
 import { format } from "gramio";
 import { getLogger } from "../infra/logging.ts";
 import type { DeviceAuthState } from "../services/auth.ts";
-import { CARD_ASPECTS, CARD_TOGGLES, type CardToggleName, richUiEnabled, type UserSettings } from "../storage/settings.ts";
+import {
+  CARD_ASPECTS,
+  CARD_TOGGLES,
+  type CardToggleName,
+  richUiEnabled,
+  type UserSettings,
+} from "../storage/settings.ts";
 import type { Container } from "./container.ts";
 import { renderNowPlaying, sendCurrentTrack } from "./handlers/common.ts";
 import { iconFor } from "./iconSet.ts";
@@ -320,29 +326,28 @@ export function buildMenuDialog(bot: Bot, container: Container): Dialog {
 
   // stateless-радио — источник истины settingsDb (Postgres), не локальный state;
   // текущий пункт помечен « ✓» и подсвечен
-  const radio =
-    (opts: {
-      id: string;
-      values: readonly string[];
-      label: (v: string) => string;
-      current: (s: UserSettings) => string;
-      save: (userId: number, v: string) => Promise<string>;
-    }): Keyboard[] => {
-      const onClick = radioOnClick(container, opts.label, opts.save);
-      return opts.values.map((v) =>
-        dynamicBtn(
-          null,
-          "",
-          (rc) => {
-            const l = opts.label(v);
-            return opts.current(cur(rc)) === v ? `${l} ✓` : l;
-          },
-          `${opts.id}:${v}`,
-          (ctx) => onClick(ctx, v),
-          (rc) => (opts.current(cur(rc)) === v ? "success" : undefined),
-        ),
-      );
-    };
+  const radio = (opts: {
+    id: string;
+    values: readonly string[];
+    label: (v: string) => string;
+    current: (s: UserSettings) => string;
+    save: (userId: number, v: string) => Promise<string>;
+  }): Keyboard[] => {
+    const onClick = radioOnClick(container, opts.label, opts.save);
+    return opts.values.map((v) =>
+      dynamicBtn(
+        null,
+        "",
+        (rc) => {
+          const l = opts.label(v);
+          return opts.current(cur(rc)) === v ? `${l} ✓` : l;
+        },
+        `${opts.id}:${v}`,
+        (ctx) => onClick(ctx, v),
+        (rc) => (opts.current(cur(rc)) === v ? "success" : undefined),
+      ),
+    );
+  };
 
   /** радио-клавиатура окна: варианты по два в ряд + «назад». */
   const radioKeyboard = (backTo: string, opts: Parameters<typeof radio>[0]): Keyboard =>

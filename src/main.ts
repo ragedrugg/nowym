@@ -25,8 +25,8 @@ import { incCounter } from "./infra/metrics.ts";
 import { NowPlayingWatcher } from "./services/nowPlayingWatcher.ts";
 import { StaleRefresher } from "./services/stale.ts";
 import { getSettings } from "./settings.ts";
-import { richUiEnabled } from "./storage/settings.ts";
 import { cachePool, usersPool } from "./storage/pool.ts";
+import { richUiEnabled } from "./storage/settings.ts";
 
 const log = getLogger("main");
 

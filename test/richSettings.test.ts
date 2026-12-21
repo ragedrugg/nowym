@@ -126,9 +126,7 @@ test("rich_ui: DEFAULT_RICH_UI = true; richUiEnabled выкл только пр�
 test("initSchema: ADD COLUMN IF NOT EXISTS rich_ui BOOLEAN NOT NULL DEFAULT TRUE", async (t) => {
   const calls = fakeQuery(t as never, []);
   await new SettingsDb().initSchema();
-  const alter = calls.filter((c) =>
-    /ADD COLUMN IF NOT EXISTS rich_ui BOOLEAN NOT NULL DEFAULT TRUE/.test(c.sql),
-  );
+  const alter = calls.filter((c) => /ADD COLUMN IF NOT EXISTS rich_ui BOOLEAN NOT NULL DEFAULT TRUE/.test(c.sql));
   assert.equal(alter.length, 1);
   assert.match(alter[0]?.sql ?? "", /ALTER TABLE user_settings/);
 });
