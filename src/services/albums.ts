@@ -59,13 +59,7 @@ const BAR_EMPTY = "░";
 
 const MEDIA_GROUP_MAX = 10; // лимит tg на одну sendMediaGroup-пачку
 
-// сколько треков готовим в RAM за одну волну — без этого лимита аудиокнига
-// на 100+ глав разнесла бы по памяти все буферы разом. Semaphore(sem) ниже
-// ограничивает только параллельность СКАЧИВАНИЯ, а не удержание в памяти —
-// вся волна оседает в prepared[] до отправки, поэтому волна = размер пачки
-// sendMediaGroup: как только 10 треков подготовлены, тут же уходят и
-// освобождают буферы, вместо накопления до 25 (на lossless-альбоме это
-// разница между ~800мб и ~5гб при тяжёлых FLAC).
+// В очередь отправки попадают только file_id: аудио уходит в канал внутри слота загрузки.
 const PREPARE_CHUNK = MEDIA_GROUP_MAX;
 
 // 429 в чат юзера на больших альбомах: без ретрая вся пачка из 10 уходила в «❌ не вышло».
@@ -131,18 +125,13 @@ interface RetryBuf {
 }
 
 // too_long — >4.5 ч: в телеграм не влезет никогда, в retry-буфер не кладём
-type PrepareKind = "cached" | "fresh" | "failed" | "too_long";
+type PrepareKind = "cached" | "failed" | "too_long";
 interface PreparedEntry {
   kind: PrepareKind;
   track: YaTrack;
   trackId: string;
   metadata: CacheMetadata;
-  // cached → fileId; fresh → [audio, cover]; failed → null
   fileId: string | null;
-  payload: [Buffer, Buffer | null] | null;
-  codec: string;
-  // тир кэша файла: 'lossy' | 'lossless' (фактический — после возможного фолбэка).
-  tier: string;
 }
 
 interface ProgressState {
@@ -540,9 +529,6 @@ export class AlbumService {
             trackId,
             metadata,
             fileId: null,
-            payload: null,
-            codec: "mp3",
-            tier,
           };
           return;
         }
@@ -561,9 +547,6 @@ export class AlbumService {
             trackId,
             metadata,
             fileId: cached.telegram_file_id,
-            payload: null,
-            codec: "mp3",
-            tier,
           };
           return;
         }
@@ -576,9 +559,6 @@ export class AlbumService {
               trackId,
               metadata,
               fileId: null,
-              payload: null,
-              codec: "mp3",
-              tier,
             };
             return;
           }
@@ -588,11 +568,10 @@ export class AlbumService {
           });
           await this.renderProgress(progressMsg, headerFull, progress, total);
 
-          let codec = "mp3";
-          let payload: [Buffer, Buffer | null] | null = null;
-          let actualTier = lossyTier;
+          let fileId: string | null = null;
           try {
-            const result = await this.downloadQueue.enqueue(async () => {
+            fileId = await this.downloadQueue.enqueue(async () => {
+              if (state.cancelled) return null;
               // lossless-режим: raw flac-mp4 через get-file-info (lossy-ответ = null → фолбэк в lossy-тир).
               if (losslessMode) {
                 const ll = await yandex.getLosslessDownload(track);
@@ -602,8 +581,14 @@ export class AlbumService {
                   // каждая racing-попытка берёт случайный url; протухший список обновляется один раз.
                   const pickUrl = losslessUrlPicker(ll, () => yandex.getLosslessDownload(track));
                   const llCodec = ll.codec ?? "flac";
-                  const p = await this.cache.prepareTrackPayload(trackId, pickUrl, metadata, llCodec, "lossless");
-                  if (p !== null) return { codec: llCodec, payload: p, tier: "lossless" };
+                  const id = await this.cache.downloadAndCacheTrack(
+                    trackId,
+                    pickUrl,
+                    { ...metadata },
+                    llCodec,
+                    "lossless",
+                  );
+                  if (id || state.cancelled) return id;
                   log.warning(`[album] lossless не вышел для ${trackId} → фолбэк на lossy`);
                 }
                 // фолбэк: трек без lossless или сбой — качаем lossy ниже.
@@ -612,21 +597,14 @@ export class AlbumService {
               if (info === null) return null;
               metadata.codec = info.codec;
               metadata.bitrate_kbps = info.bitrateInKbps;
-              const p = await this.cache.prepareTrackPayload(
+              return this.cache.downloadAndCacheTrack(
                 trackId,
                 () => yandex.directLinkFromInfo(info),
                 metadata,
                 info.codec,
                 lossyTier,
               );
-              if (p === null) return null;
-              return { codec: info.codec, payload: p, tier: lossyTier };
             });
-            if (result !== null) {
-              codec = result.codec;
-              payload = result.payload;
-              actualTier = result.tier;
-            }
           } catch (e) {
             log.error(`ошибка скачивания трека ${trackId} (user=${userId}): ${e}`);
           } finally {
@@ -635,25 +613,10 @@ export class AlbumService {
             });
           }
 
-          if (payload === null) {
-            prepared[idx] = {
-              kind: "failed",
-              track,
-              trackId,
-              metadata,
-              fileId: null,
-              payload: null,
-              codec,
-              tier: actualTier,
-            };
-          } else {
-            prepared[idx] = { kind: "fresh", track, trackId, metadata, fileId: null, payload, codec, tier: actualTier };
-          }
+          prepared[idx] = { kind: fileId ? "cached" : "failed", track, trackId, metadata, fileId };
         });
       };
 
-      // волнами по PREPARE_CHUNK, а не «подготовить всё разом»: без этого аудио-буферы
-      // сотни глав аудиокниги копились бы в RAM одновременно до начала отправки → OOM.
       for (let chunkStart = 0; chunkStart < total; chunkStart += PREPARE_CHUNK) {
         if (state.cancelled) break;
         const chunkEnd = Math.min(chunkStart + PREPARE_CHUNK, total);
@@ -689,7 +652,6 @@ export class AlbumService {
           }
           if (batch.length > 0) {
             await this.sendBatch(chatId, batch, progress, total, progressMsg, headerFull, markDoneSafe);
-            // освобождаем ссылку, чтобы GC мог забрать буфер до старта следующей волны
             for (const idx of batchIdx) prepared[idx] = null;
           }
         }
@@ -727,53 +689,14 @@ export class AlbumService {
 
   private async sendBatch(
     chatId: number,
-    batch: PreparedEntry[],
+    promoted: PreparedEntry[],
     progress: ProgressState,
     total: number,
     progressMsg: ProgressMessage | null,
     headerFull: FormatResult,
     markDoneSafe: (tid: string) => Promise<void>,
   ): Promise<void> {
-    if (batch.length === 0) return;
-
-    // phase 2a: pre-upload fresh → канал → file_id
-    const promoted: PreparedEntry[] = [];
-    for (const entry of batch) {
-      if (entry.kind === "fresh") {
-        await this.mutateProgress(progress, (p) => {
-          p.nowSending = nowSendingTrack(entry.track.title || "?");
-        });
-        await this.renderProgress(progressMsg, headerFull, progress, total);
-        const [audioBytes, coverBytes] = entry.payload!;
-        const fileId = await this.cache.uploadToChannel(
-          entry.trackId,
-          audioBytes,
-          coverBytes,
-          entry.metadata,
-          entry.codec,
-          entry.tier,
-        );
-        if (fileId === null) {
-          await this.mutateProgress(progress, (p) => {
-            p.failed.push(entry.track);
-          });
-          continue;
-        }
-        promoted.push({ ...entry, kind: "cached", fileId });
-      } else {
-        promoted.push(entry);
-      }
-    }
-
-    if (promoted.length === 0) {
-      await this.mutateProgress(progress, (p) => {
-        p.nowSending = null;
-      });
-      await this.renderProgress(progressMsg, headerFull, progress, total);
-      return;
-    }
-
-    // phase 2b: пачкой в чат юзера
+    if (promoted.length === 0) return;
     await this.mutateProgress(progress, (p) => {
       p.nowSending =
         promoted.length === 1 ? nowSendingTrack(promoted[0]!.track.title || "?") : nowSendingBatch(promoted.length);

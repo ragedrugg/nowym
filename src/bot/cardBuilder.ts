@@ -36,7 +36,7 @@ async function fetchUserAvatar(bot: ApiBot, userId: number, container: Container
     const photo = sizes[sizes.length - 1]!;
     const { bytes } = await bot.api.downloadFile(photo.file_id);
     const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    cache.set(key, data);
+    if (data.length <= 128 * 1024) cache.set(key, data);
     return data;
   } catch (e) {
     log.debug(`[card] аватар не достал user=${userId}: ${errText(e)}`);

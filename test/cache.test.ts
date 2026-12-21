@@ -34,6 +34,18 @@ type Privates = {
 };
 const priv = (svc: CacheService): Privates => svc as unknown as Privates;
 
+test("зависший getUrl не удерживает победителя и слот загрузки", { timeout: 1500 }, async () => {
+  let calls = 0;
+  const svc = mkService(async () => Buffer.from("ok"));
+  const result = await priv(svc).racingDownload(
+    () => (++calls === 1 ? new Promise<string>(() => {}) : Promise.resolve("url")),
+    2,
+    5,
+    500,
+  );
+  assert.equal(result?.toString(), "ok");
+});
+
 const url: UrlGetter = async () => "https://cdn.example/track.mp3";
 
 test("racingDownload: победитель отдаётся, проигравшие попытки реально отменяются", async () => {

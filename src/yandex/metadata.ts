@@ -22,11 +22,9 @@ import type {
 // self-hosted Bot API (лимит файла 2гб) → длинные треки допустимы. Потолок 4.5ч.
 const MAX_TRACK_DURATION_MS = 4.5 * 60 * 60 * 1000;
 
-// потолок размера файла: качаем+тегируем в RAM (двойной буфер) при 7.8гб всего на машине.
-// >1.2гб → отказ ДО скачивания, иначе OOM-kill процесса (pm2 max_memory_restart).
-export const MAX_TRACK_BYTES = 1.2 * 1024 ** 3;
-// >200мб → «тяжёлый»: строго по одному (heavyLock) + без racing-параллелизма (solo-качка).
-export const HEAVY_TRACK_BYTES = 200 * 1024 ** 2;
+// Лимит на источник; на больших треках запрещаем параллельные копии CDN.
+export const MAX_TRACK_BYTES = 128 * 1024 ** 2;
+export const HEAVY_TRACK_BYTES = 24 * 1024 ** 2;
 
 const FALLBACK_KBPS: Record<string, number> = { flac: 1100, "flac-mp4": 1100, aac: 256, mp3: 320 };
 

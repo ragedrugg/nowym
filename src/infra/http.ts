@@ -28,14 +28,27 @@ export interface HttpResponse {
 
 /** тело больше лимита (по content-length или по факту чтения) — ретраить бессмысленно. */
 export class ResponseTooLargeError extends Error {
+  readonly bytes: number;
   constructor(bytes: number, limit: number) {
     super(`ответ ${bytes} байт > лимит ${limit}`);
     this.name = "ResponseTooLargeError";
+    this.bytes = bytes;
   }
 }
 
 /** читает тело, обрывая его, как только набралось больше maxBytes. */
-async function readBodyLimited(body: Dispatcher.ResponseData["body"], maxBytes: number): Promise<Buffer> {
+export async function readBodyLimited(
+  body: Dispatcher.ResponseData["body"],
+  maxBytes: number,
+  declared = NaN,
+): Promise<Buffer> {
+  if (declared > maxBytes) {
+    body.destroy();
+    throw new ResponseTooLargeError(declared, maxBytes);
+  }
+  // При известной длине не держим одновременно все чанки и их полную копию.
+  const target =
+    Number.isSafeInteger(declared) && declared > 0 && declared <= 128 * 1024 ** 2 ? Buffer.allocUnsafe(declared) : null;
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of body as AsyncIterable<Buffer>) {
@@ -44,7 +57,14 @@ async function readBodyLimited(body: Dispatcher.ResponseData["body"], maxBytes: 
       body.destroy();
       throw new ResponseTooLargeError(total, maxBytes);
     }
-    chunks.push(chunk);
+    if (target) {
+      if (total > target.length) throw new Error("Content-Length mismatch");
+      target.set(chunk, total - chunk.length);
+    } else chunks.push(chunk);
+  }
+  if (target) {
+    if (total !== target.length) throw new Error("Content-Length mismatch");
+    return target;
   }
   return Buffer.concat(chunks, total);
 }
@@ -149,11 +169,7 @@ export class HttpClient {
           throw new Error(`HTTP ${res.statusCode}`);
         }
         const declared = Number(res.headers["content-length"]);
-        if (Number.isFinite(declared) && declared > maxBytes) {
-          res.body.destroy();
-          throw new ResponseTooLargeError(declared, maxBytes);
-        }
-        const data = await readBodyLimited(res.body, maxBytes);
+        const data = await readBodyLimited(res.body, maxBytes, declared);
         if (attempt > 1) {
           log.info(`аудио скачано ${(data.length / 1024).toFixed(1)} KB (попытка ${attempt}/${maxRetries})`);
         } else {

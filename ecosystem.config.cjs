@@ -72,7 +72,7 @@ module.exports = {
       min_uptime: "60s",
       max_restarts: 15,
       kill_timeout: 15000, // = TimeoutStopSec systemd: дать дожать graceful shutdown
-      max_memory_restart: "2500M", // запас под один тяжёлый трек (≤1.2гб, двойной буфер) под heavyLock
+      max_memory_restart: "2500M",
       watch: false,
 
       // ── окружение / логи ──────────────────────────────────────────────

@@ -7,12 +7,13 @@ import { test } from "node:test";
 import { Client as LibClient } from "@dvxch/yandex-music";
 import type { Container } from "../src/bot/container.ts";
 import { ensureFileId } from "../src/bot/handlers/inline/index.ts";
-import type { HttpClient } from "../src/infra/http.ts";
+import { type HttpClient, ResponseTooLargeError } from "../src/infra/http.ts";
 import { CacheService, type TelegramSender } from "../src/services/cache.ts";
 import type { CacheDb } from "../src/storage/cache.ts";
 import type { TaggingService } from "../src/tagging/service.ts";
 import * as clientModule from "../src/yandex/client.ts";
 import { YandexClient } from "../src/yandex/client.ts";
+import { HEAVY_TRACK_BYTES, MAX_TRACK_BYTES } from "../src/yandex/metadata.ts";
 import type { YaTrack } from "../src/yandex/types.ts";
 
 const FTYP = Buffer.concat([Buffer.from([0, 0, 0, 0x1c, 0x66, 0x74, 0x79, 0x70]), Buffer.from("isom....")]);
@@ -134,12 +135,16 @@ test("losslessUrlPicker: refetch упал/пуст → остаёмся на с�
 
 // ---------- магия до тегов и кэша ----------
 
-function mkCache(download: (url: string) => Promise<Buffer>) {
+function mkCache(
+  download: (url: string, retries: number, signal: AbortSignal | undefined, limit: number) => Promise<Buffer>,
+  upload?: () => Promise<void>,
+) {
   const state = { tagged: 0, sent: 0, saved: [] as unknown[][] };
   const svc = new CacheService(
     {
       sendAudioToChannel: async () => {
         state.sent++;
+        await upload?.();
         return { fileId: "FID", messageId: 1 };
       },
       deleteChannelMessage: async () => {},
@@ -161,6 +166,51 @@ function mkCache(download: (url: string) => Promise<Buffer>) {
   return { svc, state };
 }
 const meta = { artist: "a", title: "t", album: "", duration: 10, cover_url: "", cover_data: null } as never;
+
+test("медленный канал удерживает слоты до отправки, дубликаты не скачиваются повторно", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let downloads = 0;
+  const { svc, state } = mkCache(
+    async () => {
+      downloads++;
+      return FTYP;
+    },
+    () => gate,
+  );
+  const jobs = ["1", "2", "3", "4", "1"].map((id) =>
+    svc.downloadAndCacheTrack(id, async () => "url", meta, "flac-mp4", "lossless"),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  try {
+    assert.equal(downloads, 2);
+    assert.equal(state.sent, 1);
+  } finally {
+    release();
+  }
+  assert.deepEqual(await Promise.all(jobs), Array(5).fill("FID"));
+  assert.equal(downloads, 4);
+});
+
+test("заниженный битрейт: один переход на одиночную загрузку, сверхлимит без повторов", async () => {
+  for (const size of [HEAVY_TRACK_BYTES + 1, MAX_TRACK_BYTES + 1]) {
+    const limits: number[] = [];
+    const { svc, state } = mkCache(async (_url, _n, _signal, limit) => {
+      limits.push(limit);
+      if (size > limit) throw new ResponseTooLargeError(size, limit);
+      return FTYP;
+    });
+    const ok = size <= MAX_TRACK_BYTES;
+    assert.equal(
+      await svc.downloadAndCacheTrack("1", async () => "url", meta, "flac-mp4", "lossless"),
+      ok ? "FID" : null,
+    );
+    assert.deepEqual(limits, ok ? [HEAVY_TRACK_BYTES, MAX_TRACK_BYTES] : [HEAVY_TRACK_BYTES]);
+    assert.equal(state.tagged, Number(ok));
+  }
+});
 
 test("мусор вместо flac-mp4: не тегируем, не заливаем, file_id не пишем", async () => {
   const { svc, state } = mkCache(async () => Buffer.from("<html>error</html>-padding"));

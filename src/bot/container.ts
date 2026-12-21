@@ -110,7 +110,7 @@ export class Container {
 
     this.trackCache = new TTLCache<InlineResult[]>(s.MEMORY_CACHE_SIZE, s.MEMORY_CACHE_TTL, s.CACHE_CLEANUP_INTERVAL);
     // аватарки: позитив 6ч, негатив 30мин
-    this.avatarCache = new TTLCache<Buffer>(500, 6 * 3600, 600);
+    this.avatarCache = new TTLCache<Buffer>(128, 6 * 3600, 600);
     // владельцы инлайнов: живут сутки (инлайн-сообщение могут переоткрыть позже)
     this.inlineOwners = new TTLCache<number>(10000, 24 * 3600, 3600);
     this.inlineEffects = new TTLCache<string>(10000, 24 * 3600, 3600);

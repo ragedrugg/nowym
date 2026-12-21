@@ -8,7 +8,7 @@
  * yaebal bot.api; flood-control 429 обрабатывается его floodRetry). */
 
 import { sleep, withTimeout } from "../infra/async.ts";
-import type { HttpClient } from "../infra/http.ts";
+import { type HttpClient, ResponseTooLargeError } from "../infra/http.ts";
 import { getLogger } from "../infra/logging.ts";
 import { Semaphore } from "../infra/semaphore.ts";
 import type { CacheDb } from "../storage/cache.ts";
@@ -51,11 +51,10 @@ export interface TelegramSender {
 
 export class CacheService {
   private downloadTasks = new Map<string, Promise<string | null>>();
-  private payloadTasks = new Map<string, Promise<[Buffer, Buffer | null] | null>>();
   // сериализуем send в канал — иначе на пустышках ловим flood control
   private channelSendLock = new Semaphore(1);
-  // тяжёлые треки (>HEAVY_TRACK_BYTES) — строго по одному: иначе N×файл в RAM при 7.8гб
-  private heavyLock = new Semaphore(1);
+  // Слот держим до завершения отправки, включая ожидание floodRetry.
+  private audioSlots = new Semaphore(2);
 
   private sender: TelegramSender;
   private cache: CacheDb;
@@ -108,7 +107,7 @@ export class CacheService {
     transform?: AudioTransform,
   ): Promise<string | null> {
     const task = this.withDedup(this.downloadTasks, `${trackId}:${quality}`, () =>
-      this.downloadAndCacheFullTrack(trackId, getUrl, metadata, codec, quality, transform),
+      this.audioSlots.run(() => this.downloadAndCacheFullTrack(trackId, getUrl, metadata, codec, quality, transform)),
     );
     try {
       // таймаут растёт с размером: крупный файл дольше качается, тегируется и льётся в канал
@@ -117,33 +116,6 @@ export class CacheService {
       return await withTimeout(task, timeoutMs);
     } catch (e) {
       log.error(`таймаут/ошибка скачивания ${trackId}: ${e}`);
-      return null;
-    }
-  }
-
-  /** audio+cover+теги. дедуп по (track_id, tier) — lossy и lossless тащатся
-   * раздельно. Магия контейнера проверяется до тегов. */
-  async prepareTrackPayload(
-    trackId: string,
-    getUrl: UrlGetter,
-    metadata: CacheMetadata,
-    codec = "mp3",
-    tier = "lossy",
-  ): Promise<[Buffer, Buffer | null] | null> {
-    const task = this.withDedup(this.payloadTasks, `${trackId}:${tier}`, () =>
-      this.downloadWithMetadata(getUrl, metadata, codec),
-    );
-    try {
-      // тот же расчёт таймаута, что и в downloadAndCacheTrack — без него зависший
-      // racer в racingDownload (открытый сокет, нет байт, нет своего таймаута)
-      // держит альбомный слот юзера вечно: sendAlbumTracks не доходит до finally.
-      const estBytes = estimateTrackBytes(metadata.duration ?? 0, metadata.bitrate_kbps, codec);
-      const timeoutMs = Math.max(600_000, Math.round(estBytes / (2 * 1024 ** 2)) * 1000);
-      const prepared = await withTimeout(task, timeoutMs);
-      if (prepared === null) log.error(`трек ${trackId}: не скачался`);
-      return prepared;
-    } catch (e) {
-      log.error(`трек ${trackId}: таймаут/ошибка подготовки: ${e}`);
       return null;
     }
   }
@@ -200,26 +172,6 @@ export class CacheService {
       });
       return sent.fileId;
     });
-  }
-
-  /** заливает в канал, обновляет БД, возвращает file_id (для MediaGroup-сценария). */
-  async uploadToChannel(
-    trackId: string,
-    audioWithMetadata: Buffer,
-    coverData: Buffer | null,
-    metadata: CacheMetadata,
-    codec = "mp3",
-    quality = "lossy",
-  ): Promise<string | null> {
-    try {
-      const sent = await this.channelSendLock.run(() => this.sendAudio(audioWithMetadata, coverData, metadata, codec));
-      await this.persistCached(trackId, sent.fileId, sent.messageId, metadata, true, quality);
-      log.debug(`трек ${trackId} залит в канал`);
-      return sent.fileId;
-    } catch (e) {
-      log.warning(`ошибка заливки ${trackId} в канал: ${e}`);
-      return null;
-    }
   }
 
   /** пишет полный metadata в БД; при апгрейде stub→full удаляет старую пустышку. */
@@ -295,10 +247,7 @@ export class CacheService {
       log.warning(`трек ~${mb(estBytes)} > лимит ${mb(MAX_TRACK_BYTES)} — пропуск (защита RAM), не качаю`);
       return null;
     }
-    // тяжёлый → строго по одному (heavyLock) + одиночная качка без racing-параллелизма
-    const heavy = estBytes > HEAVY_TRACK_BYTES;
-    if (heavy) return this.heavyLock.run(() => this.fetchAndTag(getUrl, metadata, codec, transform, true));
-    return this.fetchAndTag(getUrl, metadata, codec, transform, false);
+    return this.fetchAndTag(getUrl, metadata, codec, transform, !estBytes || estBytes > HEAVY_TRACK_BYTES);
   }
 
   private async fetchAndTag(
@@ -349,10 +298,10 @@ export class CacheService {
 
   /** одиночная качка с последовательными ретраями — для тяжёлых треков (без racing-параллелизма). */
   private async soloDownload(getUrl: UrlGetter, codec: string): Promise<Buffer | null> {
-    const url = await getUrl();
+    const url = await withTimeout(getUrl(), 30_000);
     if (!url) return null;
     try {
-      const data = await this.http.downloadAudio(url, 3, undefined, MAX_TRACK_BYTES);
+      const data = await this.http.downloadAudio(url, 3, AbortSignal.timeout(480_000), MAX_TRACK_BYTES);
       if (!hasAudioMagic(data, codec)) {
         log.warning(`[solo] байты не похожи на контейнер ${codec} — отбрасываю`);
         return null;
@@ -389,7 +338,14 @@ export class CacheService {
     wavePauseMs = 3_000,
   ): Promise<Buffer | null> {
     for (let wave = 1; wave <= waves; wave++) {
-      const data = await this.racingDownload(getUrl, 3, 2_500, 90_000, codec);
+      let data: Buffer | null;
+      try {
+        data = await this.racingDownload(getUrl, 3, 2_500, 90_000, codec);
+      } catch (e) {
+        if (e instanceof ResponseTooLargeError)
+          return e.bytes > MAX_TRACK_BYTES ? null : this.soloDownload(getUrl, codec);
+        throw e;
+      }
       if (data !== null) return data;
       if (wave < waves) {
         log.info(`[racing] волна ${wave} проиграла, повтор через ${wavePauseMs / 1000}с`);
@@ -405,7 +361,7 @@ export class CacheService {
    * бэкап должен стартовать заметно раньше его 4с таймаута, не после него.
    *
    * overallTimeoutMs — страховка внутри самой функции, а не только у
-   * вызывающих (downloadAndCacheTrack/prepareTrackPayload уже оборачивают
+   * вызывающих (downloadAndCacheTrack уже оборачивает
    * снаружи withTimeout, но будущий вызывающий может забыть). downloadAudio
    * сам ограничен connect/headers/body-таймаутами (http.ts), так что на
    * практике это не должно срабатывать — просто structural safety net. */
@@ -418,6 +374,7 @@ export class CacheService {
   ): Promise<Buffer | null> {
     let resolved = false;
     let winner: Buffer | null = null;
+    let oversized: ResponseTooLargeError | undefined;
     let failedCount = 0;
     const controllers: AbortController[] = [];
     let doneResolve!: () => void;
@@ -435,12 +392,14 @@ export class CacheService {
       const ctrl = new AbortController();
       controllers.push(ctrl);
       try {
-        const url = await getUrl();
+        // Проигравший getUrl не принимает AbortSignal и не должен удерживать победивший буфер.
+        const url = await Promise.race([getUrl(), done.then(() => null)]);
         if (!url) {
           if (++failedCount >= maxAttempts) finish();
           return;
         }
-        const data = await this.http.downloadAudio(url, 1, ctrl.signal, MAX_TRACK_BYTES);
+        if (resolved) return;
+        const data = await this.http.downloadAudio(url, 1, ctrl.signal, HEAVY_TRACK_BYTES);
         // HTML/JSON-ошибка CDN или шифртекст — проваленная попытка, а не победитель
         if (!hasAudioMagic(data, codec)) throw new Error(`байты не похожи на контейнер ${codec}`);
         if (!resolved) {
@@ -450,6 +409,11 @@ export class CacheService {
         }
       } catch (e) {
         if (ctrl.signal.aborted) return;
+        if (e instanceof ResponseTooLargeError) {
+          oversized = e;
+          finish();
+          return;
+        }
         log.debug(`[racing] попытка ${n} не вышла: ${e}`);
         if (++failedCount >= maxAttempts) finish();
       }
@@ -460,8 +424,12 @@ export class CacheService {
       tasks.push(attempt(i + 1));
       if (resolved) break;
       if (i < maxAttempts - 1) {
-        const raced = await Promise.race([sleep(staggerMs).then(() => "timeout"), done.then(() => "done")]);
-        if (raced === "done") break;
+        // Оставшийся таймер удерживает замыкание с winner даже после отправки файла.
+        const finished = await withTimeout(done, staggerMs).then(
+          () => true,
+          () => false,
+        );
+        if (finished) break;
       }
     }
     if (!resolved) {
@@ -477,7 +445,10 @@ export class CacheService {
     }
     for (const c of controllers) c.abort();
     await Promise.allSettled(tasks);
-    return winner;
+    if (!winner && oversized) throw oversized;
+    const result = winner;
+    winner = null;
+    return result;
   }
 
   private async downloadAndCacheFullTrack(
