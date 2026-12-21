@@ -136,31 +136,8 @@ export class TaggingService {
     try {
       dir = await mkdtemp(join(tmpdir(), "nowym-tag-"));
       const inPath = join(dir, `in.${inExt}`);
-      const outPath = join(dir, "out.mp3");
       await writeFile(inPath, audioData);
-
-      const args = ["-loglevel", "error", "-nostdin", "-y", "-i", inPath];
-
-      const hasCover = Boolean(metadata.cover_data);
-      if (hasCover) {
-        const coverPath = join(dir, "cover.jpg");
-        await writeFile(coverPath, metadata.cover_data!);
-        args.push("-i", coverPath);
-      }
-
-      // перекодируем аудио через фильтр; обложку копируем как attached_pic.
-      args.push("-map", "0:a", "-af", transform.filter, "-c:a", "libmp3lame", "-b:a", "320k");
-      if (hasCover) args.push("-map", "1:v", "-c:v", "copy", "-disposition:v:0", "attached_pic");
-      args.push("-id3v2_version", "3");
-
-      for (const [k, v] of this.metaPairs(metadata)) args.push("-metadata", `${k}=${v}`);
-      args.push(outPath);
-
-      // таймаут от длительности — транскод фильтром идёт ~по duration, не по размеру
-      const timeoutMs = Math.max(FFMPEG_TIMEOUT_MS, Math.round((metadata.duration || 0) / 6) * 1000);
-      const ok = await this.runFfmpeg(args, timeoutMs);
-      if (!ok) return audioData;
-      if ((await stat(outPath)).size > MAX_TRACK_BYTES) throw new RangeError("ffmpeg output too large");
+      const outPath = await this.addMetadataFile(inPath, metadata, transform);
       return await readFile(outPath);
     } catch (e) {
       if (e instanceof RangeError) throw e;
@@ -169,6 +146,35 @@ export class TaggingService {
     } finally {
       if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
+  }
+
+  /** Вход и выход живут в каталоге задачи до завершения отправки. */
+  async addMetadataFile(inPath: string, metadata: TrackMetadata, transform: AudioTransform): Promise<string> {
+    const outPath = `${inPath}.mp3`;
+
+    const args = ["-loglevel", "error", "-nostdin", "-y", "-i", inPath];
+
+    const hasCover = Boolean(metadata.cover_data);
+    if (hasCover) {
+      const coverPath = `${inPath}.jpg`;
+      await writeFile(coverPath, metadata.cover_data!);
+      args.push("-i", coverPath);
+    }
+
+    // перекодируем аудио через фильтр; обложку копируем как attached_pic.
+    args.push("-map", "0:a", "-af", transform.filter, "-c:a", "libmp3lame", "-b:a", "320k");
+    if (hasCover) args.push("-map", "1:v", "-c:v", "copy", "-disposition:v:0", "attached_pic");
+    args.push("-id3v2_version", "3");
+
+    for (const [k, v] of this.metaPairs(metadata)) args.push("-metadata", `${k}=${v}`);
+    args.push(outPath);
+
+    // таймаут от длительности — транскод фильтром идёт ~по duration, не по размеру
+    const timeoutMs = Math.max(FFMPEG_TIMEOUT_MS, Math.round((metadata.duration || 0) / 6) * 1000);
+    const ok = await this.runFfmpeg(args, timeoutMs);
+    if (!ok) throw Error("ffmpeg failed");
+    if ((await stat(outPath)).size > MAX_TRACK_BYTES) throw new RangeError("ffmpeg output too large");
+    return outPath;
   }
 
   /** generic-ключи метаданных для `-metadata k=v` (ffmpeg сам разложит по тегам).
