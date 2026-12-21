@@ -20,6 +20,7 @@ import {
   TOO_LONG_MARK,
   UPLOAD_DONE,
   uploadCancelled,
+  YANDEX_DOWN,
 } from "../bot/texts.ts";
 import type { ApiBot } from "../bot/types.ts";
 import { floodRetry } from "../infra/floodRetry.ts";
@@ -30,7 +31,6 @@ import { LRUMap } from "../infra/lruMap.ts";
 import type { DownloadConcurrency } from "../infra/queue.ts";
 import { Semaphore } from "../infra/semaphore.ts";
 import { pluralTracks } from "../infra/text.ts";
-import { getSettings } from "../settings.ts";
 import type { CacheDb } from "../storage/cache.ts";
 import type { UserSettings } from "../storage/settings.ts";
 import type { CachedTrack, InflightAlbum } from "../storage/types.ts";
@@ -45,6 +45,7 @@ import {
   LABELED_ALBUM_TYPES,
   trackIsTooLong,
 } from "../yandex/metadata.ts";
+import { detachClient } from "../yandex/sharedCaches.ts";
 import type { AlbumData, YaTrack } from "../yandex/types.ts";
 import type { CacheMetadata, CacheService } from "./cache.ts";
 
@@ -73,7 +74,10 @@ const floodToUser = <T>(build: () => Promise<T>): Promise<T> =>
 
 export function renderProgressBar(current: number, total: number): string {
   if (total <= 0) return BAR_EMPTY.repeat(BAR_WIDTH);
-  const filled = Math.min(BAR_WIDTH, Math.max(0, Math.round((BAR_WIDTH * current) / total)));
+  const filled = Math.min(
+    current < total ? BAR_WIDTH - 1 : BAR_WIDTH,
+    Math.max(0, Math.round((BAR_WIDTH * current) / total)),
+  );
   return BAR_FILLED.repeat(filled) + BAR_EMPTY.repeat(BAR_WIDTH - filled);
 }
 
@@ -121,7 +125,7 @@ interface RetryBuf {
   userId: number;
   tracks: YaTrack[];
   albumData: AlbumData;
-  yandex: YandexClient;
+  originalTotal: number;
 }
 
 // too_long — >4.5 ч: в телеграм не влезет никогда, в retry-буфер не кладём
@@ -156,9 +160,9 @@ interface SendArgs {
 }
 
 export class AlbumService {
-  private active = new Map<number, { cancelled: boolean }>();
+  private active = new Map<number, { cancelled: boolean; messageId?: number }>();
   // LRU-cap + TTL-свип старых записей
-  private retryBuffer = new LRUMap<number, { ts: number; buf: RetryBuf }>(RETRY_BUFFER_MAX);
+  private retryBuffer = new LRUMap<string, { ts: number; buf: RetryBuf }>(RETRY_BUFFER_MAX);
 
   private db: CacheDb;
   private cache: CacheService;
@@ -183,9 +187,9 @@ export class AlbumService {
     this.getUserSettings = getUserSettings;
   }
 
-  cancel(userId: number): boolean {
+  cancel(userId: number, messageId?: number): boolean {
     const state = this.active.get(userId);
-    if (state === undefined) return false;
+    if (!state || state.cancelled || (messageId !== undefined && state.messageId !== messageId)) return false;
     state.cancelled = true;
     return true;
   }
@@ -206,23 +210,23 @@ export class AlbumService {
     this.active.delete(userId);
   }
 
-  /** не трогает буфер — только для проверки владельца/актуальности до take(). */
-  peekRetry(messageId: number): RetryBuf | null {
-    const item = this.retryBuffer.peek(messageId);
-    if (item === undefined) return null;
-    if (Date.now() - item.ts > RETRY_BUFFER_TTL_MS) return null;
-    return item.buf;
+  peekRetry(chatId: number, messageId: number): RetryBuf | null {
+    const key = `${chatId}:${messageId}`;
+    const item = this.retryBuffer.peek(key);
+    if (!item) return null;
+    if (Date.now() - item.ts <= RETRY_BUFFER_TTL_MS) return item.buf;
+    this.retryBuffer.delete(key);
+    return null;
   }
 
-  popRetry(messageId: number): RetryBuf | null {
-    const item = this.retryBuffer.take(messageId);
-    if (item === undefined) return null;
-    if (Date.now() - item.ts > RETRY_BUFFER_TTL_MS) return null;
-    return item.buf;
+  popRetry(chatId: number, messageId: number): RetryBuf | null {
+    const buf = this.peekRetry(chatId, messageId);
+    if (buf) this.retryBuffer.delete(`${chatId}:${messageId}`);
+    return buf;
   }
 
-  /** logout/смена аккаунта: retry-буфер держит YandexClient (токен) юзера до 30 мин — выкидываем. */
   forgetUser(userId: number): void {
+    this.cancel(userId);
     for (const [mid, { buf }] of this.retryBuffer.entries()) {
       if (buf.userId === userId) this.retryBuffer.delete(mid);
     }
@@ -233,7 +237,7 @@ export class AlbumService {
     for (const [mid, { ts }] of this.retryBuffer.entries()) {
       if (now - ts > RETRY_BUFFER_TTL_MS) this.retryBuffer.delete(mid);
     }
-    this.retryBuffer.set(messageId, { ts: now, buf });
+    this.retryBuffer.set(`${buf.chatId}:${messageId}`, { ts: now, buf });
   }
 
   async sendAlbum(args: SendArgs): Promise<void> {
@@ -255,6 +259,7 @@ export class AlbumService {
     chatId: number;
     userId: number;
     tracks: YaTrack[];
+    originalTotal?: number;
     albumData: AlbumData;
     progressMsg: ProgressMessage | null;
     yandex: YandexClient;
@@ -266,6 +271,7 @@ export class AlbumService {
       chatId: args.chatId,
       userId: args.userId,
       tracks: args.tracks,
+      originalTotal: args.originalTotal,
       albumData: args.albumData,
       progressMsg: args.progressMsg,
       yandex: args.yandex,
@@ -354,10 +360,13 @@ export class AlbumService {
       const yandex = await deps.getYandexClient(token, userId);
       let album: AlbumData | null;
       try {
-        album = owner ? await yandex.getPlaylist(owner, albumId) : await yandex.getAlbum(albumId);
+        album = owner
+          ? await yandex.getPlaylist(owner, albumId, { strict: true })
+          : await yandex.getAlbum(albumId, { strict: true });
       } catch (e) {
         log.warning(`[resume] ${noun} ${owner ? `${owner}/` : ""}${albumId} user=${userId}: ${e}`);
-        album = null;
+        if (proxy) await proxy.edit(format`${YANDEX_DOWN}`);
+        return;
       }
 
       if (!album) {
@@ -418,6 +427,7 @@ export class AlbumService {
     chatId: number;
     userId: number;
     tracks: YaTrack[];
+    originalTotal?: number;
     albumData: AlbumData;
     progressMsg: ProgressMessage | null;
     yandex: YandexClient;
@@ -459,7 +469,7 @@ export class AlbumService {
       }
 
       const multiDisc = (albumData.volumes?.length ?? 0) > 1;
-      const trackTotal = albumData.tracks.length;
+      const trackTotal = args.originalTotal ?? albumData.tracks.length;
       const discTotal = albumData.volumes?.length || null;
 
       const headerShort = format`${albumEmoji(albumData.album_type)} ${bold(`${albumData.artist} — ${albumData.title}`)}`;
@@ -490,7 +500,8 @@ export class AlbumService {
       };
 
       // переиспользуем резерв tryBegin (если был), иначе cancel между резервом и стартом терялся бы
-      const state = this.active.get(userId) ?? { cancelled: false };
+      const state = this.active.get(userId) ?? { cancelled: false, messageId: undefined };
+      state.messageId = progressMsg?.messageId;
       this.active.set(userId, state);
 
       const progress: ProgressState = {
@@ -500,11 +511,13 @@ export class AlbumService {
         tooLong: [],
         lock: new Semaphore(1),
         startedAt: performance.now() / 1000,
-        lastRender: 0,
+        lastRender: Number.NEGATIVE_INFINITY,
         nowSending: null,
       };
 
-      const sem = new Semaphore(Math.max(1, getSettings().ALBUM_PARALLEL_TRACKS));
+      // Параллелизм подготовки фиксирован в сервисе: он не должен зависеть от
+      // валидации полного runtime-конфига (это важно и для resume/тестов).
+      const sem = new Semaphore(4);
 
       const markDoneSafe = async (tid: string): Promise<void> => {
         if (inflightId === null) return;
@@ -540,7 +553,7 @@ export class AlbumService {
           cached = null;
         }
 
-        if (cached && cached.is_cached) {
+        if (cached?.is_cached && cached.telegram_file_id) {
           prepared[idx] = {
             kind: "cached",
             track,
@@ -575,6 +588,7 @@ export class AlbumService {
               // lossless-режим: raw flac-mp4 через get-file-info (lossy-ответ = null → фолбэк в lossy-тир).
               if (losslessMode) {
                 const ll = await yandex.getLosslessDownload(track);
+                if (state.cancelled) return null;
                 if (ll !== null) {
                   metadata.codec = ll.codec;
                   metadata.bitrate_kbps = ll.bitrate;
@@ -591,10 +605,13 @@ export class AlbumService {
                   if (id || state.cancelled) return id;
                   log.warning(`[album] lossless не вышел для ${trackId} → фолбэк на lossy`);
                 }
-                // фолбэк: трек без lossless или сбой — качаем lossy ниже.
+                // После неудачного FLAC готовый mp3 можно отправить без второй закачки.
+                const fallback = await this.db.get(trackId, "lossy").catch(() => null);
+                if (fallback?.is_cached && fallback.telegram_file_id) return fallback.telegram_file_id;
+                if (state.cancelled) return null;
               }
               const info = await yandex.getBestDownloadInfo(track, economyMode ? "economy" : "best");
-              if (info === null) return null;
+              if (state.cancelled || info === null) return null;
               metadata.codec = info.codec;
               metadata.bitrate_kbps = info.bitrateInKbps;
               return this.cache.downloadAndCacheTrack(
@@ -634,14 +651,12 @@ export class AlbumService {
             const entry = prepared[cursor];
             if (entry == null || entry.kind === "failed" || entry.kind === "too_long") {
               if (batch.length > 0) break; // сначала отправим что собрали
-              if (entry != null) {
-                const failedTrack = entry.track;
-                const tooLong = entry.kind === "too_long";
-                await this.mutateProgress(progress, (p) => {
-                  if (tooLong) p.tooLong.push(failedTrack);
-                  else p.failed.push(failedTrack);
-                });
-              }
+              const failedTrack = entry?.track ?? tracks[cursor]!;
+              const tooLong = entry?.kind === "too_long";
+              await this.mutateProgress(progress, (p) => {
+                if (tooLong) p.tooLong.push(failedTrack);
+                else p.failed.push(failedTrack);
+              });
               prepared[cursor] = null;
               cursor += 1;
               continue;
@@ -671,7 +686,7 @@ export class AlbumService {
         albumData,
         userId,
         chatId,
-        yandex,
+        originalTotal: trackTotal,
         elapsed: performance.now() / 1000 - progress.startedAt,
       });
     } finally {
@@ -765,7 +780,7 @@ export class AlbumService {
     let text: FormatResult | null = null;
     await progress.lock.run(async () => {
       const now = performance.now() / 1000;
-      if (now - progress.lastRender < 1.5 && progress.sent < total) return;
+      if (progress.sent >= total || now - progress.lastRender < 1.5) return;
       progress.lastRender = now;
 
       const sent = progress.sent;
@@ -773,7 +788,8 @@ export class AlbumService {
       const elapsed = now - progress.startedAt;
       const bar = renderProgressBar(sent, total);
       let eta = "";
-      if (sent > 0 && sent < total) eta = etaLeft(formatEta((elapsed / sent) * (total - sent)));
+      const processed = sent + (progress.failed?.length ?? 0) + (progress.tooLong?.length ?? 0);
+      if (processed > 0 && processed < total) eta = etaLeft(formatEta((elapsed / processed) * (total - processed)));
 
       const sendingLine = progress.nowSending ? sendingNow(progress.nowSending) : format`${PREPARING_SEND}`;
       const downloadingLine = downloading ? downloadingInParallel(pluralTracks(downloading)) : null;
@@ -808,28 +824,43 @@ export class AlbumService {
     albumData: AlbumData;
     userId: number;
     chatId: number;
-    yandex: YandexClient;
+    originalTotal: number;
     elapsed: number;
   }): Promise<void> {
-    const { msg, headerShort, total, failed, albumData, userId, chatId, yandex, elapsed } = args;
+    const { msg, headerShort, total, failed, albumData, userId, chatId, originalTotal, elapsed } = args;
     const tooLong = args.tooLong ?? [];
     if (msg === null) return;
-    const bar = renderProgressBar(total, total);
+    const done = total - failed.length - tooLong.length;
+    const bar = renderProgressBar(done, total);
     const elapsedStr = formatEta(elapsed);
 
     if (failed.length > 0 || tooLong.length > 0) {
+      const limit = 15;
+      const title = (t: YaTrack) => {
+        const name = (t.title || "—").replace(/\s+/g, " ").trim();
+        return name.length > 120 ? `${name.slice(0, 119).replace(/[\uD800-\uDBFF]$/, "")}…` : name;
+      };
       const lines = [
-        ...failed.map((t) => format`- ${t.title}`),
-        ...tooLong.map((t) => format`- ${t.title} ${TOO_LONG_MARK}`),
+        ...failed.slice(0, limit).map((t) => format`- ${title(t)}`),
+        ...tooLong.slice(0, Math.max(0, limit - failed.length)).map((t) => format`- ${title(t)} ${TOO_LONG_MARK}`),
       ];
+      const hidden = failed.length + tooLong.length - lines.length;
+      if (hidden) lines.push(format`и ещё ${pluralTracks(hidden)}`);
       const failedList = join(lines, (l) => l, "\n");
-      const done = total - failed.length - tooLong.length;
       const text = format`${headerShort}\n${code(bar)} ${done}/${total}, за ${elapsedStr}\n\n${FAILED_LIST_HEADER}\n${failedList}`;
       if (failed.length === 0) {
         await msg.edit(text); // повторять нечего: длинные треки не пройдут никогда
         return;
       }
-      this.putRetry(msg.messageId, { chatId, userId, tracks: failed, albumData, yandex });
+      // Не держим клиента и весь плейлист ради нескольких неотправленных треков.
+      const tracks = detachClient(failed);
+      this.putRetry(msg.messageId, {
+        chatId,
+        userId,
+        tracks,
+        originalTotal,
+        albumData: { ...albumData, tracks, volumes: (albumData.volumes ?? []).map(() => []) },
+      });
       await msg.edit(text, albumRetryMarkup(msg.messageId, pluralTracks(failed.length)));
     } else {
       const text = format`${headerShort}\n${code(bar)} ${total}/${total}, за ${elapsedStr}\n${UPLOAD_DONE}`;

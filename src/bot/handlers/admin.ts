@@ -9,6 +9,7 @@ import { getSettings } from "../../settings.ts";
 import { cachePool, usersPool } from "../../storage/pool.ts";
 import { errorDetail } from "../../yandex/health.ts";
 import type { Container } from "../container.ts";
+import { cbData } from "../ctxutil.ts";
 import { broadcastConfirmMarkup, broadcastSendingMarkup, healthMarkup, yandexHealthMarkup } from "../markup.ts";
 import { safeAnswerCb, safeEditApi } from "../safeApi.ts";
 import { ADMIN } from "../texts.ts";
@@ -80,17 +81,19 @@ ${flag(tgOk)} telegram: ${formatLatency(tgMs)}
 ${flag(ymOk)} музыка: ${formatLatency(ymMs)}
 
 ${bold("база")}
-${flag(dbOk)} users ${up.total}/${up.idle}id · cache ${cp.total}/${cp.idle}id · ${dbSizeMb.toFixed(2)} МБ
+${flag(dbOk)} размер: ${dbSizeMb.toFixed(2)} МБ
+users · свободно: ${up.idle}/${up.total}
+cache · свободно: ${cp.idle}/${cp.total}
 🎵 треков в кэше: ${cachedTracks}/${totalTracks}
 👤 пользователей: ${users ?? "—"}
 ⚙️ активных загрузок: ${container.downloadQueue.active()}
-${flag(channelOk)} кэш-канал доступен
+${flag(channelOk)} кэш-канал: ${channelOk ? "доступен" : "нет доступа"}
 ${flag(botUserOk)} bot: @${container.botUsername ?? "?"}
 ${wLine}
 
-${bold("кэши (in-memory)")}
-🔎 поиск: ${tc.size} зап., hit-rate ${tc.hit_rate}
-🖼 аватарки: ${ac.size} шт., hit-rate ${ac.hit_rate}
+${bold("кэш в памяти")}
+🔎 поиск: ${tc.size} зап., попаданий ${tc.hit_rate}
+🖼 аватарки: ${ac.size} шт., попаданий ${ac.hit_rate}
 👤 владельцы инлайнов: ${container.inlineOwners.size}`;
   return { text, markup: healthMarkup() };
 }
@@ -162,8 +165,8 @@ ${errorDetail(e)}`,
 
   bot.command("broadcast", async (ctx) => {
     if (ctx.chat?.type !== "private" || !isAdmin(ctx.from!.id)) return;
-    container.broadcastService.startCompose(ctx.from!.id);
-    await ctx.reply(ADMIN.broadcastCompose);
+    const started = container.broadcastService.startCompose(ctx.from!.id);
+    await ctx.reply(started ? ADMIN.broadcastCompose : ADMIN.broadcastBusy);
   });
 
   // сразу return, если админ не в режиме композиции рассылки — не мешаем остальным хендлерам.
@@ -182,49 +185,60 @@ ${errorDetail(e)}`,
 
     const recipients = await container.knownChatsDb.count();
     await ctx.reply(ADMIN.broadcastConfirm(recipients), {
-      reply_markup: broadcastConfirmMarkup(),
+      reply_markup: broadcastConfirmMarkup(ctx.message_id),
     } as never);
   });
 
-  bot.callbackQuery("broadcast_cancel", async (ctx) => {
-    if (!isAdmin(ctx.from.id)) return;
-    container.broadcastService.cancelCompose(ctx.from.id);
-    await ctx.answer(ADMIN.cancelled);
+  bot.callbackQuery(/^broadcast_cancel(?::\d+)?$/, async (ctx) => {
+    if (!isAdmin(ctx.from.id) || ctx.message?.chat.id !== ctx.from.id) return;
+    const sourceId = Number(cbData(ctx).split(":")[1]);
+    const cancelled = container.broadcastService.cancelCompose(ctx.from.id, sourceId);
+    await ctx.answer(cancelled ? ADMIN.cancelled : ADMIN.draftStale);
   });
 
-  bot.callbackQuery("broadcast_confirm", async (ctx) => {
-    if (!isAdmin(ctx.from.id)) return;
+  bot.callbackQuery(/^broadcast_confirm(?::\d+)?$/, async (ctx) => {
+    if (!isAdmin(ctx.from.id) || ctx.message?.chat.id !== ctx.from.id) return;
+    const sourceId = Number(cbData(ctx).split(":")[1]);
     const adminId = ctx.from.id;
-    const pending = container.broadcastService.beginSending(adminId);
+    const pending = container.broadcastService.beginSending(adminId, sourceId);
     if (!pending) {
       await ctx.answer({ text: ADMIN.draftStale, show_alert: true });
       return;
     }
-    await ctx.answer(ADMIN.broadcastStarted);
+    await safeAnswerCb(ctx, ADMIN.broadcastStarted);
 
     const chatId = ctx.message ? ctx.message.chat.id : adminId;
     const progress = ctx.message ? new ProgressMessage(bot, chatId, ctx.message.message_id) : null;
     if (progress)
       await progress.edit(
         broadcastProgressText({ total: 0, sent: 0, failed: 0, blocked: 0 }, 0),
-        broadcastSendingMarkup(),
+        broadcastSendingMarkup(pending.messageId),
       );
 
     const startedAt = performance.now();
-    const result = await container.broadcastService.run(adminId, pending.fromChatId, pending.messageId, async (r) => {
-      if (progress)
-        await progress.edit(broadcastProgressText(r, (performance.now() - startedAt) / 1000), broadcastSendingMarkup());
-    });
+    try {
+      const result = await container.broadcastService.run(adminId, pending.fromChatId, pending.messageId, async (r) => {
+        if (progress)
+          await progress.edit(
+            broadcastProgressText(r, (performance.now() - startedAt) / 1000),
+            broadcastSendingMarkup(pending.messageId),
+          );
+      });
 
-    if (progress) await progress.edit(broadcastProgressText(result, (performance.now() - startedAt) / 1000));
-    log.info(
-      `[broadcast] admin=${adminId}: ${result.sent}/${result.total} доставлено, ${result.failed} ошибок, ${result.blocked} заблокировали`,
-    );
+      if (progress) await progress.edit(broadcastProgressText(result, (performance.now() - startedAt) / 1000));
+      log.info(
+        `[broadcast] admin=${adminId}: ${result.sent}/${result.total} доставлено, ${result.failed} ошибок, ${result.blocked} заблокировали`,
+      );
+    } catch (e) {
+      log.error(`[broadcast] ${e}`);
+      if (progress) await progress.edit(format`${ADMIN.broadcastFailed}`);
+    }
   });
 
-  bot.callbackQuery("broadcast_stop", async (ctx) => {
-    if (!isAdmin(ctx.from.id)) return;
-    const stopped = container.broadcastService.requestStop(ctx.from.id);
+  bot.callbackQuery(/^broadcast_stop(?::\d+)?$/, async (ctx) => {
+    if (!isAdmin(ctx.from.id) || ctx.message?.chat.id !== ctx.from.id) return;
+    const sourceId = Number(cbData(ctx).split(":")[1]);
+    const stopped = container.broadcastService.requestStop(ctx.from.id, sourceId);
     await ctx.answer(stopped ? ADMIN.stopping : ADMIN.notRunning);
   });
 }

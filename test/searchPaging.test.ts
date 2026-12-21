@@ -7,11 +7,11 @@ import { SearchService } from "../src/services/search.ts";
 import type { YandexClient } from "../src/yandex/client.ts";
 import type { YaTrack } from "../src/yandex/types.ts";
 
-// всегда "уже закэшировано" → allAlreadyCached()=true → resultsCache реально
+// всегда "уже закэшировано" → готовое аудио → resultsCache реально
 // пишется (без этого cacheService=null в mkService по умолчанию — тест
 // утечки между пользователями иначе тестировал бы пустое место).
 const fakeCacheService = {
-  cacheDb: { get: async () => ({ is_cached: true }) },
+  cacheDb: { get: async () => ({ is_cached: true, telegram_file_id: "file" }) },
 } as unknown as CacheService;
 
 function mkTrack(id: number): YaTrack {
@@ -127,4 +127,36 @@ test("recentResultsPaged — resultsCache общий на всех (как conta
   const idsB = b.results.map((r) => (r as { id: string }).id);
   assert.deepEqual(idsA, ["100", "101", "102"]);
   assert.deepEqual(idsB, ["200", "201", "202"], "юзер B не должен получить недавнее юзера A из общего кэша");
+});
+
+test("история: одновременные запросы используют одно чтение, новая выдача не берёт старое окно", async () => {
+  let calls = 0;
+  const shared = new TTLCache<InlineResult[]>();
+  const make = () => mkService({ getRecentTracks: async () => [mkTrack(++calls)] }, 1, shared, fakeCacheService);
+  const first = make();
+  const results = await Promise.all(
+    [first, first, make()].map((s) => s.recentResultsPaged("0", 3, "button", "text_media")),
+  );
+  assert.equal(calls, 2);
+  assert.deepEqual(
+    results.map((r) => r.results[0]?.id),
+    ["1", "1", "2"],
+  );
+});
+
+test("поиск: одно чтение на трек; отложенная замена не отправляет обычный mp3", async () => {
+  let reads = 0;
+  const svc = mkService({ getRecentTracks: async () => [mkTrack(23)] }, 1, undefined, {
+    cacheDb: {
+      get: async () => {
+        reads++;
+        return { is_cached: true, telegram_file_id: "mp3" };
+      },
+    },
+  } as unknown as CacheService);
+  for (const mode of ["text_media", "text_media", "deferred"]) {
+    const { results } = await svc.recentResultsPaged("0", 3, "none", mode);
+    assert.equal(results[0]?.id, mode === "deferred" ? "tm:23" : "23");
+  }
+  assert.equal(reads, 1);
 });

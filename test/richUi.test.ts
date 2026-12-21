@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { richUiFetch, uiBlocks } from "../src/bot/richUi.ts";
+import { richRequest, richUiFetch, uiBlocks } from "../src/bot/richUi.ts";
 import { helpText, trackRootText } from "../src/bot/texts.ts";
 import type { UserSettings } from "../src/storage/settings.ts";
 
@@ -60,4 +60,45 @@ test("старый API: один отказ и обычный текст; 429, 5
     else await assert.rejects(attempt(url, init), /offline/);
     assert.equal(count, 1);
   }
+});
+
+test("inline: готовый трек, ссылка на альбом и замена плейсхолдера", () => {
+  const input = {
+    results: [
+      {
+        type: "audio",
+        audio_file_id: "FILE",
+        caption: "🎶 песня",
+        caption_entities: [{ type: "bold" as const, offset: 3, length: 5 }],
+      },
+      { type: "article", input_message_content: { message_text: "альбом" } },
+    ],
+  };
+  const data = richRequest("answerInlineQuery", input);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(data)).params.results.map(
+      (r: { input_message_content: { rich_message: { blocks: unknown[] } } }) =>
+        r.input_message_content.rich_message.blocks,
+    ),
+    [
+      [
+        { type: "audio", audio: { type: "audio", media: "FILE" } },
+        { type: "paragraph", text: ["🎶 ", { type: "bold", text: "песня" }] },
+      ],
+      [{ type: "paragraph", text: ["альбом"] }],
+    ],
+  );
+  assert.equal(input.results[0]?.caption, "🎶 песня");
+  assert.equal(
+    richRequest("editMessageMedia", { inline_message_id: "xyz", media: { type: "photo", media: "PHOTO" } })?.method,
+    "editMessageText",
+  );
+  assert.equal(richRequest("sendAudio", { chat_id: -100, audio: "FILE" }), null);
+});
+test("итог выгрузки: счётчик, время и свёрнутый список пропусков", () => {
+  const blocks = uiBlocks(
+    "альбом\n▓▓▓▓░░░░░░░░░░░░ 1/4, за 20 с\n\n❌ не вышло отправить:\n- первый\n- второй\n- третий",
+  )!;
+  assert.equal(blocks.at(-1)?.type, "details");
+  assert.ok(blocks.some((b) => b.type === "table" && b.cells[0]?.[1]?.text === "1/4"));
 });

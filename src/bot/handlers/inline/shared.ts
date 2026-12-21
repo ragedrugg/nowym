@@ -64,6 +64,13 @@ export const AUDIO_EFFECTS: Record<string, AudioEffect> = {
 const EFFECT_RE = new RegExp(`^(${Object.keys(AUDIO_EFFECTS).join("|")})\\s+(.+)`, "i");
 export const EFFECT_BITRATE = 320;
 
+export function lyricQuery(text: string): string {
+  return text
+    .replace(/^["«]+/, "")
+    .replace(/["»]+$/, "")
+    .trim();
+}
+
 export function parseEffect(text: string): { tier: string; effect: AudioEffect; query: string } | null {
   const m = EFFECT_RE.exec(text);
   if (m === null) return null;

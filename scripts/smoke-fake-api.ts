@@ -9,7 +9,7 @@
  *   /start → меню (sendRichMessage с dlg-кнопками);
  *   inline_query без токена → answerInlineQuery «войти» (is_personal, cache_time ≤ 3);
  *   inline_query с токеном → кэшированное аудио с ♥-клавиатурой;
- *   chosen_inline_result «tm:42» → editMessageMedia по inline_message_id;
+ *   chosen_inline_result «tm:42» → rich-аудио по inline_message_id;
  *   callback «что умею» на меню → editMessageText того же сообщения + answerCallbackQuery.
  * Плюс ChannelSender.sendAudioToChannel: первый ответ 429 (retry_after 0) → повтор multipart
  * с аудио и обложкой. Выход 0 — все ожидания сошлись; печатает RSS после загрузки.
@@ -293,20 +293,20 @@ const iq2 = await waitFor(
   "inline с токеном → answerInlineQuery",
 );
 const res0 = (iq2?.params.results as Record<string, unknown>[] | undefined)?.[0];
-check(res0?.audio_file_id === "CACHED_FID", "inline: cached audio по file_id");
+check(JSON.stringify(res0?.input_message_content ?? {}).includes('"rich_message"') && JSON.stringify(res0?.input_message_content).includes("CACHED_FID"), "inline: rich-аудио по file_id");
 check(
   JSON.stringify(res0?.reply_markup).includes("like:t:42"),
   "inline: InlineKeyboard сериализован в reply_markup (♥)",
 );
 check(iq2?.params.is_personal === true, "inline: is_personal");
 
-// 4) chosen_inline_result → editMessageMedia по inline_message_id
+// 4) chosen_inline_result → rich-аудио по inline_message_id
 push({ chosen_inline_result: { result_id: "tm:42", from: USER, query: "song", inline_message_id: "IMSG-42" } });
 const media = await waitFor(
-  (c) => c.method === "editMessageMedia" && c.params.inline_message_id === "IMSG-42",
-  "chosen → editMessageMedia(inline_message_id)",
+  (c) => c.method === "editMessageText" && c.params.inline_message_id === "IMSG-42",
+  "chosen → rich editMessageText(inline_message_id)",
 );
-check((media?.params.media as { media?: string } | undefined)?.media === "CACHED_FID", "chosen: аудио из кэша");
+check(JSON.stringify(media?.params.rich_message ?? {}).includes("CACHED_FID"), "chosen: аудио из кэша");
 
 // 5) callback по кнопке меню → правка того же сообщения
 const menuMsgId = 1000;

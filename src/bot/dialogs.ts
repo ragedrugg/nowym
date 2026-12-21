@@ -58,12 +58,12 @@ import {
   LOGIN_EMOJI,
   LOGIN_PREPARING,
   LOGIN_START_FAILED,
-  LOGIN_TIMEOUT_REASON,
   LOGOUT_DONE,
   LOGOUT_DONE_FALLBACK,
   type LoginInfo,
   layoutPickText,
   loginFailed,
+  loginFailureReason,
   loginOk,
   MENU_BTN,
   NOT_LOGGED_IN,
@@ -187,7 +187,7 @@ type LoginData = {
 const toLoginInfo = (st: DeviceAuthState): LoginInfo => ({
   userCode: st.userCode,
   verificationUrl: st.verificationUrl,
-  mins: Math.floor(st.expiresIn / 60),
+  mins: Math.ceil(st.expiresIn / 60),
 });
 
 /** dialog.switchTo(state, { data }) GramIO: слить data в бэг диалога и сменить окно на месте
@@ -237,6 +237,7 @@ export async function startLogin(
   const onFailure = (uid: number, reason: string): Promise<void> =>
     finishLogin(uid, "login_fail", { failReason: reason });
   const state = await container.authService.startDeviceAuth(userId, onSuccess, onFailure);
+  if (state === undefined) return;
   if (!state) {
     await switchTo(dialog, "login_fail", { failReason: LOGIN_START_FAILED });
     return;
@@ -523,7 +524,7 @@ export function buildMenuDialog(bot: ApiBot, container: Container): DialogDef {
 
     login_fail: (_ctx, frame) => {
       const r = ld(frame.data).failReason;
-      const why = r === "timeout" ? LOGIN_TIMEOUT_REASON : (r ?? "");
+      const why = loginFailureReason(r);
       return { text: loginFailed(why), keyboard: [[login(MENU_BTN.retryLogin)], [home()]] };
     },
 

@@ -56,6 +56,7 @@ export class SearchService {
   // Track-объекты — общий на процесс LRU (sharedCaches.ts), а не 200 × на юзера
   private readonly trackObjects: LRUMap<string, YaTrack>;
   // короткоживущий кэш пула истории — чтобы листание inline-«недавнего» не дёргало API.
+  private recentRequest?: Promise<YaTrack[]>;
   private recentPool: { tracks: YaTrack[]; at: number } | null = null;
 
   public yandexService: YandexClient;
@@ -112,6 +113,7 @@ export class SearchService {
   ): Promise<InlineResult | null> {
     this.cacheTrackObject(track);
     const meta = this.getTrackMeta(track);
+    if (sendMode === "deferred") return this.createTextMediaResult(track, meta);
     if (sendMode === "text_media") {
       // даже в режиме «текст → медиа»: если трек УЖЕ в кэше — сразу отдаём
       // аудио (не текст-пустышку), без аплоада. Текст-плейсхолдер остаётся
@@ -142,7 +144,7 @@ export class SearchService {
     const artist = meta.artistNames;
     const title = (track.title || "").trim() || "—";
     const head = artist ? `${artist} — ${title}` : title;
-    return InlineQueryResult.article(
+    const result = InlineQueryResult.article(
       `tm:${trackId}`,
       textMediaTitle(head),
       InputMessageContent.text(textMediaBody(head), { link_preview_options: { is_disabled: true } }),
@@ -153,6 +155,8 @@ export class SearchService {
         reply_markup: progressMarkup(trackId, BTN_DOWNLOADING),
       },
     );
+    this.temporary.add(result);
+    return result;
   }
 
   private async createCachedResult(
@@ -209,13 +213,17 @@ export class SearchService {
       return InlineQueryResult.cached.audio(trackId, fileId, { reply_markup: trackMarkup(trackId, true) });
     }
     // пустышка — кнопка нужна всегда (юзер видит прогресс)
-    return InlineQueryResult.cached.audio(trackId, fileId, { reply_markup: loadingMarkup(trackId) });
+    const result = InlineQueryResult.cached.audio(`tm:${trackId}`, fileId, { reply_markup: loadingMarkup(trackId) });
+    this.temporary.add(result);
+    return result;
   }
 
-  private async allAlreadyCached(trackIds: (string | number)[]): Promise<boolean> {
-    if (!this.cacheService) return false;
-    const rows = await Promise.all(trackIds.map((id) => this.cacheService!.cacheDb.get(id)));
-    return rows.every((r) => r?.is_cached === true);
+  // Только реально построенные аудио: повторное чтение БД после сборки и дороже,
+  // и может принять уже заменённую в БД пустышку за готовое аудио.
+  private readonly temporary = new WeakSet<InlineResult>();
+
+  private cacheable(results: InlineResult[], expected: number): boolean {
+    return results.length >= expected && results.every((r) => !this.temporary.has(r));
   }
 
   private createAlbumResult(album: YaAlbum): InlineResult | null {
@@ -300,7 +308,7 @@ export class SearchService {
     tracksOnly = false,
   ): Promise<InlineResult[]> {
     try {
-      const cacheKey = `search:${layout}:${sendMode}:${tracksOnly ? "t:" : ""}${query}:${maxResults}`;
+      const cacheKey = JSON.stringify(["search", this.userId, layout, sendMode, tracksOnly, query, maxResults]);
       const cachedRes = this.resultsCache.get(cacheKey);
       if (cachedRes) {
         log.debug(`кэш HIT: ${JSON.stringify(query)}`);
@@ -309,10 +317,7 @@ export class SearchService {
 
       const parsed = parseSearchQuery(query);
       let results: InlineResult[] = [];
-      // id треков, чей результат мог получить СВЕЖИЙ стаб-file_id (а не реальный
-      // кэш) — если такой есть, массив results не кэшируем: 300с TTL иначе ещё
-      // долго отдавал бы тишину даже после того, как реальная загрузка завершится.
-      let trackIdsInResult: (string | number)[] = [];
+      let complete = true;
 
       if (parsed.type === "track_link") {
         const track = await this.yandexService.getTrackById(parsed.track_id, { strict: true });
@@ -320,7 +325,6 @@ export class SearchService {
           const r = await this.safeCreateTrack(track, layout, sendMode, signal);
           if (r) {
             results.push(r);
-            trackIdsInResult.push(parsed.track_id);
           }
         }
       } else if (parsed.type === "album_link") {
@@ -350,7 +354,7 @@ export class SearchService {
           tracks.length > 0 ? await this.createTrackResultsParallel(tracks, layout, sendMode, signal) : [];
         const albumResults = albums.map((a) => this.createAlbumResult(a)).filter((r): r is InlineResult => r !== null);
         results = [...trackResults, ...albumResults]; // альбомы вторым блоком
-        trackIdsInResult = tracks.map((t) => t.id!);
+        complete = trackResults.length === tracks.length;
       } else if (parsed.type === "empty") {
         const current = await this.yandexService.getCurrentTrack();
         if (current.track) {
@@ -360,7 +364,7 @@ export class SearchService {
       }
 
       if (results.length > 0 && parsed.type !== "empty" && this.cacheService && !signal?.aborted) {
-        const cacheable = trackIdsInResult.length === 0 || (await this.allAlreadyCached(trackIdsInResult));
+        const cacheable = complete && this.cacheable(results, 1);
         if (cacheable) this.resultsCache.set(cacheKey, results.slice(), 300);
       }
       log.debug(`создано ${results.length} результатов: ${JSON.stringify(query)}`);
@@ -393,13 +397,13 @@ export class SearchService {
     const { tracks, total, perPage } = await this.yandexService.searchTracksPage(query, ypage, { strict: true });
     const slice = tracks.slice(within, within + pageSize);
 
-    const cacheKey = `paged:${layout}:${sendMode}:${query}:${ypage}:${within}:${pageSize}`;
+    const cacheKey = JSON.stringify(["paged", layout, sendMode, slice.map((t) => t.id)]);
     const hit = this.resultsCache.get(cacheKey);
     let results = hit ? hit.slice() : undefined;
     if (!results) {
       results = slice.length > 0 ? await this.createTrackResultsParallel(slice, layout, sendMode, signal) : [];
       if (results.length > 0 && this.cacheService && !signal?.aborted) {
-        const cacheable = await this.allAlreadyCached(slice.map((t) => t.id!));
+        const cacheable = this.cacheable(results, slice.length);
         if (cacheable) this.resultsCache.set(cacheKey, results.slice(), 300);
       }
     }
@@ -418,9 +422,16 @@ export class SearchService {
   private async getRecentPool(): Promise<YaTrack[]> {
     const now = Date.now();
     if (this.recentPool && now - this.recentPool.at < RECENT_POOL_TTL_MS) return this.recentPool.tracks;
-    const tracks = await this.yandexService.getRecentTracks(RECENT_POOL_SIZE);
-    this.recentPool = { tracks, at: now };
-    return tracks;
+    this.recentRequest ??= this.yandexService
+      .getRecentTracks(RECENT_POOL_SIZE)
+      .then((tracks) => {
+        this.recentPool = { tracks, at: Date.now() };
+        return tracks;
+      })
+      .finally(() => {
+        this.recentRequest = undefined;
+      });
+    return this.recentRequest;
   }
 
   /** недавнее с пагинацией для inline. offset = "within" (целое смещение в пуле).
@@ -436,13 +447,13 @@ export class SearchService {
     const pool = await this.getRecentPool();
     const slice = pool.slice(within, within + pageSize);
 
-    const cacheKey = `recent:${this.userId ?? "anon"}:${layout}:${sendMode}:${within}:${pageSize}`;
+    const cacheKey = JSON.stringify(["recent", this.userId, layout, sendMode, slice.map((t) => t.id)]);
     const hit = this.resultsCache.get(cacheKey);
     let results = hit ? hit.slice() : undefined;
     if (!results) {
       results = slice.length > 0 ? await this.createTrackResultsParallel(slice, layout, sendMode, signal) : [];
       if (results.length > 0 && this.cacheService && !signal?.aborted) {
-        const cacheable = await this.allAlreadyCached(slice.map((t) => t.id!));
+        const cacheable = this.cacheable(results, slice.length);
         if (cacheable) this.resultsCache.set(cacheKey, results.slice(), 120);
       }
     }
@@ -463,16 +474,13 @@ export class SearchService {
     // локальная отмена: гонка истекла / внешний таймаут → проигравшие задачи
     // бросают работу до аплоада пустышки, чтобы не было осиротевших send_audio
     const localAc = new AbortController();
-    if (signal) {
-      if (signal.aborted) localAc.abort();
-      else signal.addEventListener("abort", () => localAc.abort(), { once: true });
-    }
+    const combined = signal ? AbortSignal.any([signal, localAc.signal]) : localAc.signal;
     const tasks = tracks.map((t, i) =>
-      this.safeCreateTrack(t, layout, sendMode, localAc.signal).then((r) => {
+      this.safeCreateTrack(t, layout, sendMode, combined).then((r) => {
         out[i] = r;
       }),
     );
-    await Promise.race([Promise.allSettled(tasks), sleep(6000)]);
+    await Promise.race([Promise.allSettled(tasks), sleep(6000, combined)]);
     localAc.abort();
     return out.filter((r): r is InlineResult => r !== null);
   }

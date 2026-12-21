@@ -129,7 +129,7 @@ test("callback load: inline_message_id из сырого ctx — чужой та
 test("клавиатуры: pattern() после кнопок даёт те же ряды, что ленивый pattern GramIO", () => {
   assert.deepEqual(rows(trackMarkup(42, true)), [2], "♥ и «открыть» в одну линию");
   assert.deepEqual(rows(trackMarkup(42, false)), [1]);
-  assert.deepEqual(rows(broadcastConfirmMarkup()), [2]);
+  assert.deepEqual(rows(broadcastConfirmMarkup(42)), [2]);
   assert.deepEqual(rows(yandexHealthMarkup()), [1, 1], "обновить / назад — два ряда");
   assert.deepEqual(rows(nowPlayingMarkup("123", "nowymbot")), [2]);
   assert.deepEqual(rows(nowPlayingMarkup("a-uuid", "nowymbot")), [1]);

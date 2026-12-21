@@ -94,7 +94,7 @@ export class CacheService {
     if (signal?.aborted) {
       return { telegram_file_id: "", is_cached: false, filename };
     }
-    const fileId = await this.uploadEmptyTrack(trackId, artist, title, album, thumbUrl, duration);
+    const fileId = await this.uploadEmptyTrack(trackId, artist, title, album, thumbUrl, duration, signal);
     return { telegram_file_id: fileId, is_cached: false, filename };
   }
 
@@ -150,21 +150,24 @@ export class CacheService {
     album: string | null,
     thumbUrl: string | null,
     duration: number | null,
+    signal?: AbortSignal,
   ): Promise<string> {
-    const emptyMp3 = createEmptyMp3(artist, title, album);
     const filename = getFilename(artist, title);
 
     return this.channelSendLock.run(async () => {
+      if (signal?.aborted) return "";
       // перепроверяем — пока ждали семафор, параллельный запрос мог создать пустышку
       const cached = await this.cache.get(trackId);
       if (cached) return cached.telegram_file_id;
 
-      const sent = await this.sender.sendAudioToChannel(emptyMp3, {
+      if (signal?.aborted) return "";
+      const sent = await this.sender.sendAudioToChannel(createEmptyMp3(artist, title, album), {
         filename,
         title,
         performer: artist,
         duration: 1,
       });
+      if (!sent.fileId) throw Error("Telegram не вернул file_id пустышки");
       await this.cache.save(trackId, sent.fileId, false, {
         telegram_message_id: sent.messageId,
         has_metadata: false,

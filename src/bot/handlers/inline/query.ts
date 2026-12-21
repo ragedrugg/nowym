@@ -20,7 +20,7 @@ import {
 } from "../../texts.ts";
 import type { TgUser } from "../../types.ts";
 import { buildLyricsCardResult, buildNowPlayingCardResult, buildRichNowPlayingResult } from "../inlineCard.ts";
-import { EMPTY_ANSWER_PARAMS, parseEffect, parseTrackResultId } from "./shared.ts";
+import { EMPTY_ANSWER_PARAMS, lyricQuery, parseEffect, parseTrackResultId } from "./shared.ts";
 
 const log = getLogger("bot.inline");
 
@@ -86,7 +86,7 @@ export async function buildEmptyResults(
   }
 
   // недавнее идёт тем же пагинируемым пулом, что и explicit-«недавнее» — скролл продолжает его
-  const pageSize = getSettings().MAX_SEARCH_RESULTS;
+  const pageSize = Math.min(getSettings().MAX_SEARCH_RESULTS, opts.richMessages ? 25 : 47);
   const recent = await trackService.recentResultsPaged("0", pageSize, opts.layout, opts.sendMode, signal).catch((e) => {
     log.warning(`[inline] недавнее не построилось: ${e}`);
     return { results: [] as InlineResult[], nextOffset: "" };
@@ -368,32 +368,18 @@ export async function onInlineQuery(
 
   const settings = await container.getUserSettings(userId);
   const layout = settings.track_layout;
-  const sendMode = settings.track_send_mode;
   const cardLayout = settings.card_layout;
-  const pageSize = getSettings().MAX_SEARCH_RESULTS;
+  const pageSize = Math.min(getSettings().MAX_SEARCH_RESULTS, settings.rich_messages ? 25 : 47);
 
   const effect = parseEffect(text);
   const isRecent = RECENT_RE.test(text);
   const isLyric = !!text && (text.startsWith('"') || text.startsWith("«"));
   const isPagedSearch = !!text && !isLyric && !isRecent && !effect && parseSearchQuery(text).type === "search";
-  // оба идут через next_offset → исключаем из page0-кэша (иначе скролл сломается).
-  const isPaged = isPagedSearch || isRecent;
+  // Без кнопок Telegram не возвращает inline_message_id для замены обычного mp3.
+  const needsEdit = effect || isLyric || settings.track_quality === "lossless" || settings.track_quality === "economy";
+  const sendMode = needsEdit ? "deferred" : settings.track_send_mode;
 
-  // быстрый путь: тот же текстовый запрос недавно искали — отдаём из кэша (file_id не меняется).
-  // для пагинируемого поиска пропускаем: page0 из кэша пришёл бы без next_offset.
-  // userId в ключе обязателен: без него лирик-/нп-карточка внутри results несёт
-  // чужой userId/токен (см. cardPending в inlineCard.ts) — второй юзер с тем же
-  // текстом получал бы чужую личность в рендере.
-  // card_layout и rich_messages в ключе: они меняют состав и разметку карточек внутри results.
-  const page0Key = `${userId}:${layout}:${sendMode}:${cardLayout}:${settings.rich_messages ? 1 : 0}:${text}`;
-  if (text && !isPaged && !offset) {
-    const hit = container.trackCache.get(page0Key);
-    if (hit && hit.length > 0) {
-      await ctx.answer(hit, { cache_time: 60, is_personal: true });
-      return;
-    }
-  }
-
+  // Кэшируем исходные результаты в SearchService. Карточкам нужен свежий id в cardPending.
   try {
     let trackService: SearchService;
     try {
@@ -412,7 +398,7 @@ export async function onInlineQuery(
     // полнотекстовый поиск в Яндексе по фрагменту текста.
     let searchText = text;
     if (effect) searchText = effect.query;
-    const lyricPhrase = isLyric ? text.replace(/^["«]+/, "").trim() : "";
+    const lyricPhrase = isLyric ? lyricQuery(text) : "";
     if (isLyric && lyricPhrase && container.genius) {
       try {
         const song = await withTimeout(container.genius.searchSong(lyricPhrase), 5000);
@@ -472,7 +458,13 @@ export async function onInlineQuery(
 
     // nocorrect у /search чинит не всякую опечатку, suggest — чинит; при сбое Яндекса не дёргаем его зря
     const correctable =
-      !unavailable && !!text && !isLyric && !isRecent && !offset && parseSearchQuery(searchText).type === "search";
+      !timedOut &&
+      !unavailable &&
+      !!text &&
+      !isLyric &&
+      !isRecent &&
+      !offset &&
+      parseSearchQuery(searchText).type === "search";
     try {
       if (correctable && results.length === 0) {
         const corrected = await applySuggestCorrection(
@@ -484,7 +476,7 @@ export async function onInlineQuery(
         nextOffset = corrected.nextOffset;
       }
 
-      if (!unavailable) {
+      if (!timedOut && !unavailable) {
         results = await applyLyricFallback(
           trackService,
           { isLyric, lyricPhrase, searchText, layout, sendMode, timeout },
@@ -513,17 +505,12 @@ export async function onInlineQuery(
       results,
     );
 
-    // page0-кэш только для непагинируемых — у пагинируемого окна свой кэш в resultsCache
-    if (text && !isPaged && !offset && results.length > 0) {
-      container.trackCache.set(page0Key, [...results] as InlineResult[]);
-    }
-
     if (results.length > 0) {
       const cacheTime = !text ? 5 : 30;
       const params: Record<string, unknown> = { cache_time: cacheTime, is_personal: true };
       if (nextOffset) params.next_offset = nextOffset;
       // последняя страховка: дубль id в любой ветке (текущий+недавнее, карточка+трек) уронил бы весь ответ
-      await ctx.answer(dedupeResultsById(results) as typeof results, params);
+      await ctx.answer(dedupeResultsById(results).slice(0, 50) as typeof results, params);
     } else if (offset) {
       // nextOffset может быть непустым и тут: createTrackResultsParallel теряет
       // треки на гонке стаб-аплоада, withTimeout может обнулить всю страницу —
