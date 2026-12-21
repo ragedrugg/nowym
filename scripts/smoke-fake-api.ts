@@ -299,12 +299,14 @@ const iq2 = await waitFor(
   "inline с токеном → answerInlineQuery",
 );
 const res0 = (iq2?.params.results as Record<string, unknown>[] | undefined)?.[0];
-check(JSON.stringify(res0?.input_message_content ?? {}).includes('"rich_message"') && JSON.stringify(res0?.input_message_content).includes("CACHED_FID"), "inline: rich-аудио по file_id");
+// трек бот заменяет после chosen → inline_message_id нужна inline-клавиатура: результат уходит как есть
 check(
-  JSON.stringify((res0?.input_message_content as { rich_message?: { blocks?: unknown[] } } | undefined)?.rich_message?.blocks ?? []).includes(
-    "like:t:42",
-  ) && res0?.reply_markup === undefined,
-  "inline: кнопки блока buttons внутри rich_message (♥), без reply_markup",
+  !JSON.stringify(res0 ?? {}).includes('"rich_message"') && JSON.stringify(res0 ?? {}).includes("CACHED_FID"),
+  "inline: готовый трек — без rich, его бот правит по inline_message_id",
+);
+check(
+  JSON.stringify(res0?.reply_markup ?? {}).includes("like:t:42") && res0?.audio_file_id === "CACHED_FID",
+  "inline: кнопки трека — обычная inline-клавиатура",
 );
 check(iq2?.params.is_personal === true, "inline: is_personal");
 
