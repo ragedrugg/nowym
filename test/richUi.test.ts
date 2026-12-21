@@ -4,14 +4,9 @@ import { Bot, bold, TelegramError } from "gramio";
 import type { Container } from "../src/bot/container.ts";
 import { richScopeFor } from "../src/bot/handlers/inline/index.ts";
 import {
-  adoptInlineResult,
-  inlineRichButtons,
-  inlineRichButtonsOff,
   installRichUi,
   type RichUiOptions,
   resetRichUiState,
-  richChosenWithoutId,
-  richInlineRollback,
   richRequest,
   richUiScope,
   splitMarkup,
@@ -115,7 +110,7 @@ test("GramIO: преобразует форматирование, сохран�
     results: [
       {
         type: "audio",
-        id: "42",
+        id: "album:42",
         audio_file_id: "FID",
         reply_markup: { inline_keyboard: [[{ text: "♥", callback_data: "like:t:42" }]] },
       },
@@ -155,16 +150,17 @@ test("старый API: один отказ и обычный текст; 429, 5
   }
 });
 
-test("inline: готовый трек, ссылка на альбом и замена плейсхолдера", () => {
+test("inline: контент результата-альбома — audio и текст в rich_message", () => {
   const input = {
     results: [
       {
+        id: "album:1",
         type: "audio",
         audio_file_id: "FILE",
         caption: "🎶 песня",
         caption_entities: [{ type: "bold" as const, offset: 3, length: 5 }],
       },
-      { type: "article", input_message_content: { message_text: "альбом" } },
+      { id: "playlist:1", type: "article", input_message_content: { message_text: "альбом" } },
     ],
   };
   const data = richRequest("answerInlineQuery", input);
@@ -286,83 +282,38 @@ test("editMessageReplyMarkup: rich-сообщение → editMessageText с п�
   assert.equal(api.at(3).method, "editMessageReplyMarkup");
 });
 
-test("inline: кнопки выдачи — блоком; выбранный результат связывается с inline_message_id для правки кнопок", () => {
-  resetRichUiState();
+test("inline: rich-кнопки — только результатам, которые бот не правит; плейсхолдер трека и карточка — как были", () => {
   const kb = { inline_keyboard: [[{ text: "качаю…", callback_data: "load:1" }]] };
-  const out = richRequest("answerInlineQuery", {
-    results: [{ id: "tm:1", type: "article", input_message_content: { message_text: "⏳" }, reply_markup: kb }],
-  }) as {
-    params: { results: { reply_markup?: unknown; input_message_content: { rich_message: { blocks: unknown[] } } }[] };
+  // плейсхолдер трека, карточка, rich-карточка: бот заменяет их по inline_message_id, а Bot API
+  // отдаёт его только сообщению с inline-клавиатурой — уходят байт в байт как были
+  for (const id of ["tm:123", "123", "npc:1:2", "lyc:1:2:3", "npr:1:2"]) {
+    const result = { id, type: "article", input_message_content: { message_text: "⏳" }, reply_markup: kb };
+    assert.equal(richRequest("answerInlineQuery", { results: [result] }), null, `${id}: запрос не меняется`);
+  }
+  // альбом/плейлист после chosen не правятся — кнопка уходит блоком
+  const album = {
+    id: "album:123",
+    type: "article",
+    input_message_content: { message_text: "сборник" },
+    reply_markup: { inline_keyboard: [[{ text: "в лс", url: "https://t.me/nowym_bot?start=album" }]] },
+  };
+  const out = richRequest("answerInlineQuery", { results: [album] }) as {
+    params: {
+      results: (Record<string, unknown> & { input_message_content: { rich_message: { blocks: unknown[] } } })[];
+    };
   };
   assert.equal(out.params.results[0]?.reply_markup, undefined);
-  assert.deepEqual(out.params.results[0]?.input_message_content.rich_message.blocks.at(-1), {
-    type: "buttons",
-    buttons: [{ text: "качаю…", callback_data: "load:1" }],
-  });
-  const edit = () =>
-    richRequest("editMessageReplyMarkup", {
-      inline_message_id: "IM",
-      reply_markup: { inline_keyboard: [[{ text: "снова", callback_data: "load:2" }]] },
-    });
-  // до chosen содержимое сообщения неизвестно
-  assert.equal(edit(), null);
-  adoptInlineResult("tm:1", "IM");
-  assert.deepEqual((edit() as { params: { rich_message: { blocks: unknown[] } } }).params.rich_message.blocks, [
-    { type: "paragraph", text: ["⏳"] },
-    { type: "buttons", buttons: [{ text: "снова", callback_data: "load:2" }] },
+  assert.deepEqual(out.params.results[0]?.input_message_content.rich_message.blocks, [
+    { type: "paragraph", text: ["сборник"] },
+    { type: "buttons", buttons: [{ text: "в лс", url: "https://t.me/nowym_bot?start=album" }] },
   ]);
-});
-
-test("inline: chosen без inline_message_id для результата с rich-кнопками → обычная клавиатура + откат сохранён", async () => {
-  resetRichUiState();
-  const api = fakeBot();
-  const kb = { inline_keyboard: [[{ text: "качаю…", callback_data: "load:1" }]] };
-  const results = [{ id: "tm:1", type: "article", input_message_content: { message_text: "⏳" }, reply_markup: kb }];
-  let persisted = 0;
-  richInlineRollback(async () => void persisted++);
-  await api.call("answerInlineQuery", { results });
-  assert.ok(!("reply_markup" in (api.at(0).params.results as Record<string, unknown>[])[0]!));
-  // rich-кнопки inline_message_id не дают — откат: rich-контент остаётся, клавиатура обычная
-  richChosenWithoutId("tm:1");
-  await new Promise((r) => setImmediate(r));
-  assert.equal(persisted, 1);
-  await api.call("answerInlineQuery", { results });
-  assert.deepEqual((api.at(1).params.results as { reply_markup?: unknown }[])[0]?.reply_markup, kb);
-  // повторный chosen без id уже ничего не пишет
-  resetRichUiState();
-  richInlineRollback(async () => void persisted++);
-  richChosenWithoutId("tm:404");
-  assert.equal(persisted, 1, "неизвестный результат (уходил без rich-кнопок) отката не вызывает");
-  assert.ok(JSON.stringify(richRequest("answerInlineQuery", { results })).includes('"buttons"'));
-  // рестарт: контейнер прочитал бот-флаг → inline-кнопки выключены, rich в чатах работает
-  resetRichUiState();
-  inlineRichButtonsOff();
-  assert.equal(inlineRichButtons(), false);
-  const off = richRequest("answerInlineQuery", { results }) as { params: { results: { reply_markup?: unknown }[] } };
-  assert.deepEqual(off.params.results[0]?.reply_markup, kb, "обычная клавиатура на месте");
-  assert.ok(!JSON.stringify(off).includes('"type":"buttons"'), "rich-кнопок нет");
+  // без id результат тоже не трогаем
   assert.equal(
-    richRequest("sendMessage", { chat_id: 1, text: "меню", reply_markup: menuKb })?.method,
-    "sendRichMessage",
+    richRequest("answerInlineQuery", {
+      results: [{ type: "article", input_message_content: { message_text: "x" }, reply_markup: kb }],
+    }),
+    null,
   );
-  // сбой сохранения отката не мешает остальному (только лог)
-  resetRichUiState();
-  richInlineRollback(async () => {
-    throw new Error("pg down");
-  });
-  const prev = process.env.LOG_LEVEL;
-  process.env.LOG_LEVEL = "SILENT";
-  try {
-    // результат снова ушёл с rich-кнопками — иначе chosen без id ничего не значит
-    assert.ok(richRequest("answerInlineQuery", { results }));
-    richChosenWithoutId("tm:1");
-    await new Promise((r) => setImmediate(r));
-    assert.equal(inlineRichButtons(), false);
-  } finally {
-    if (prev === undefined) delete process.env.LOG_LEVEL;
-    else process.env.LOG_LEVEL = prev;
-    richInlineRollback(null);
-  }
 });
 
 test("выключатель rich: настройка юзера выключена → всё уходит как есть; группы — всегда rich", async () => {
@@ -388,7 +339,7 @@ test("выключатель rich: сбой чтения настройки от
 
 test("выключатель rich: inline-запрос и правки inline-сообщения — по скоупу того, кто спросил", async () => {
   const api = fakeBot();
-  const params = { results: [{ type: "article", input_message_content: { message_text: "x" } }] };
+  const params = { results: [{ id: "album:1", type: "article", input_message_content: { message_text: "x" } }] };
   await richUiScope(false, () => api.call("answerInlineQuery", params));
   assert.deepEqual(api.at(0).params, params);
   await richUiScope(true, () => api.call("answerInlineQuery", params));
@@ -445,7 +396,7 @@ test("загрузка файла (не file_id) rich не умеет — ухо
 });
 
 test("inline-роутер: rich по настройке спросившего; сбой чтения настройки выдачу не роняет", async () => {
-  const params = { results: [{ type: "article", input_message_content: { message_text: "x" } }] };
+  const params = { results: [{ id: "album:1", type: "article", input_message_content: { message_text: "x" } }] };
   for (const [settings, rich] of [
     [{ rich_ui: false }, false],
     [{}, true],

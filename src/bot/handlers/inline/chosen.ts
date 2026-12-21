@@ -5,7 +5,6 @@ import { type AudioQuality, findBestLyricsLine, formatTrackBasics, trackIsTooLon
 import type { Container } from "../../container.ts";
 import { progressMarkup, retryMarkup, trackMarkup } from "../../markup.ts";
 import { errText, type RichAudio } from "../../richMessage.ts";
-import { adoptInlineResult, richChosenWithoutId } from "../../richUi.ts";
 import { safeEditMedia, safeSetReplyMarkup } from "../../safeApi.ts";
 import { BTN_DOWNLOADING, BTN_SENDING, LOGIN_FIRST, TOO_LONG_TEXT, tooOftenButton, YANDEX_DOWN } from "../../texts.ts";
 import { isCardResultId, isRichResultId, peekCardPending, renderAndSwapCard, resolveRichCard } from "../inlineCard.ts";
@@ -170,10 +169,6 @@ export async function onChosenResult(
   if (inlineMsgId) {
     container.inlineOwners.set(inlineMsgId, userId);
     if (effect) container.inlineEffects.set(inlineMsgId, effect.tier);
-    // сообщение rich (кнопки блоком) — запоминаем его содержимое для правки только кнопок
-    adoptInlineResult(resultId, inlineMsgId);
-  } else {
-    richChosenWithoutId(resultId);
   }
 
   // альбом/плейлист — article со ссылкой на бота, качать на chosen нечего

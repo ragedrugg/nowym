@@ -318,44 +318,6 @@ const withButtons = (blocks: InputRichBlock[], buttons: InputRichBlockButtons[])
 
 // ───────────────────────── состояние процесса ─────────────────────────
 
-/** Кнопки в inline-выдаче. По документации chosen_inline_result приходит с
- * inline_message_id, только если у сообщения есть inline keyboard; про блок buttons
- * Bot API не обещает, а без id сообщение не заменить треком. Поэтому rich-кнопки в
- * выдаче пробуем, а при первом chosen без id кладём обычную клавиатуру — и запоминаем
- * это в БД (бот-флаг richUi.ts, см. richInlineRollback), чтобы рестарт и деплой не
- * начинали пробовать заново. RICH_INLINE_BUTTONS=0 — не пробовать, =1 — не откатывать. */
-let inlineButtonsOff = process.env.RICH_INLINE_BUTTONS === "0";
-const inlineButtonsPinned = process.env.RICH_INLINE_BUTTONS !== undefined;
-export const inlineRichButtons = (): boolean => !inlineButtonsOff;
-
-/** Бот-флаг (BotFlagsDb): rich-кнопки inline-выдачи не дали inline_message_id. Через
- * RICH_INLINE_OFF_TTL_MS пробуем снова — Bot API может научиться. */
-export const RICH_INLINE_OFF_FLAG = "rich_inline_off";
-export const RICH_INLINE_OFF_TTL_MS = 7 * 24 * 3600_000;
-
-/** Откат закрепляется вне процесса (BotFlagsDb): вызывается при старте, если флаг не протух. */
-export function inlineRichButtonsOff(): void {
-  if (!inlineButtonsPinned) inlineButtonsOff = true;
-}
-
-let onInlineRollback: (() => Promise<void>) | null = null;
-
-/** Куда сообщить об откате, чтобы он пережил рестарт; сбои записи только логируем. */
-export function richInlineRollback(persist: (() => Promise<void>) | null): void {
-  onInlineRollback = persist;
-}
-
-/** chosen пришёл без inline_message_id: если результат ушёл с rich-кнопками — они его
- * не дают, и плейсхолдер такого результата не заменить. Откатываем inline-кнопки. */
-export function richChosenWithoutId(resultId: string): void {
-  if (inlineButtonsPinned || inlineButtonsOff || !pendingResults.has(resultId)) return;
-  inlineButtonsOff = true;
-  log.error(
-    `[rich] chosen без inline_message_id (result=${resultId.slice(0, 64)}): rich-кнопки в выдаче его не дают — обычные клавиатуры, пока не истечёт срок (RICH_INLINE_BUTTONS=0 — закрепить)`,
-  );
-  void onInlineRollback?.().catch((e: unknown) => log.warning(`[rich] откат inline-кнопок не сохранён: ${e}`));
-}
-
 const scope = new AsyncLocalStorage<boolean>();
 
 /** rich-оформление по настройке того, кто вызвал API, когда в параметрах вызова его нет:
@@ -367,8 +329,6 @@ export function richUiScope<T>(enabled: boolean, fn: () => T): T {
 /** Содержимое rich-сообщений по целям (без кнопок): editMessageReplyMarkup не принимает
  * rich_message, так что правку только кнопок шлём как editMessageText с тем же текстом. */
 let lastRich = new LRUMap<string, InputRichBlock[]>(4000);
-/** rich-содержимое результатов выдачи до chosen: ключ — id результата. */
-let pendingResults = new LRUMap<string, InputRichBlock[]>(5000);
 
 const targetKey = (p: { chat_id?: string | number; message_id?: number; inline_message_id?: string }): string | null =>
   p.inline_message_id
@@ -387,44 +347,39 @@ function remember(key: string | null, rich: InputRichMessage | undefined): void 
   if (key && content) lastRich.set(key, content);
 }
 
-/** chosen: результат выдачи стал сообщением — его rich-содержимое теперь известно и по inline_message_id. */
-export function adoptInlineResult(resultId: string, inlineMessageId: string): void {
-  const content = pendingResults.get(resultId);
-  if (content) lastRich.set(`i:${inlineMessageId}`, content);
-}
-
-/** Только для тестов: снять откат inline-кнопок и забыть содержимое сообщений. */
+/** Только для тестов: забыть содержимое сообщений. */
 export function resetRichUiState(): void {
-  inlineButtonsOff = process.env.RICH_INLINE_BUTTONS === "0";
-  onInlineRollback = null;
   lastRich = new LRUMap(4000);
-  pendingResults = new LRUMap(5000);
 }
 
 // ───────────────────────── запросы ─────────────────────────
 
-function richResult(result: Result, inlineButtons: boolean) {
+/** Результаты inline-выдачи, которые бот никогда не правит после chosen: альбом и плейлист
+ * (статья со ссылкой «в лс»). Только им rich-кнопки безопасны, остальное — как было. */
+const INLINE_RICH_RESULTS = /^(album|playlist):/;
+
+/** Плейсхолдер трека и карточку после chosen бот заменяет по inline_message_id, а Bot API
+ * отдаёт его только сообщению с inline-клавиатурой («available only if there is an inline
+ * keyboard attached to the message»); блок buttons под это не подпадает — на проде chosen
+ * без id уже оставлял плейсхолдер «качаю…» навсегда. Поэтому такие результаты уходят ровно
+ * как были, без rich. */
+function richResult(result: Result) {
+  if (typeof result.id !== "string" || !INLINE_RICH_RESULTS.test(result.id)) return result;
   const { input_message_content: content, caption, caption_entities, reply_markup, ...rest } = result;
   const blocks = content
     ? content.message_text && !content.parse_mode && uiBlocks(content.message_text, content.entities)
     : mediaBlocks({ ...result, media: result.audio_file_id });
   if (!blocks) return result;
   const rich = { input_message_content: { rich_message: { blocks } } };
-  if (!inlineButtons) return { ...rest, reply_markup, ...rich };
   const kb = splitMarkup(reply_markup);
   if (kb.rest.reply_markup) return { ...rest, reply_markup, ...rich };
-  // реестр «результат ушёл с rich-кнопками»: последний ответ по id выигрывает (id общие у юзеров)
-  if (typeof result.id === "string") {
-    if (kb.buttons.length) pendingResults.set(result.id, blocks);
-    else pendingResults.delete(result.id);
-  }
   return { ...rest, input_message_content: { rich_message: { blocks: withButtons(blocks, kb.buttons) } } };
 }
 
 export function richRequest(method: string, input: Params) {
   const { reply_markup, ...rest } = input;
   if (method === "answerInlineQuery" && input.results?.length) {
-    const results = input.results.map((r) => richResult(r, inlineRichButtons()));
+    const results = input.results.map((r) => richResult(r));
     return results.some((r, i) => r !== input.results![i]) ? { method, params: { ...rest, results } } : null;
   }
   const { text, entities, link_preview_options, media, audio, photo, caption, caption_entities, ...target } = rest;
