@@ -19,7 +19,6 @@
  *    «гашение» до конца апдейта (см. ниже).
  * Иконки кнопок — кастом-эмодзи (iconFor) с фолбэком на монохромный глиф. */
 import {
-  type CallbackButton,
   createDialogs,
   type DialogButton,
   type DialogContext,

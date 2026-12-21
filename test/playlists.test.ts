@@ -67,3 +67,16 @@ test("D3: YandexClient.getPlaylist кладёт owner в AlbumData (нужен r
   assert.equal(data?.id, 42);
   assert.equal(data?.playlist_owner, "alice");
 });
+
+test("getPlaylist strict: сбой резолва треков — YandexUnavailableError, а не «плейлист не найден»", async () => {
+  const client = new YandexClient("token");
+  (client as unknown as { lib: unknown }).lib = {
+    usersPlaylists: async () => ({ title: "p", tracks: [{ id: 1 }] }), // короткие треки — нужен резолв
+    tracks: async () => {
+      throw new Error("превышено число попыток: ECONNRESET");
+    },
+  };
+  await assert.rejects(() => client.getPlaylist("alice", 42, { strict: true }), { name: "YandexUnavailableError" });
+  // без strict — прежний контракт: лог-фолбэк в пустой список → null
+  assert.equal(await client.getPlaylist("alice", 42), null);
+});

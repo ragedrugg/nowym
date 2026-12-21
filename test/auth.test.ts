@@ -15,6 +15,7 @@ process.env.POSTGRES_CACHE_DSN = "postgres://test/test";
 // том, что реально проверяет, а на отсутствии .env у того, кто просто клонировал репо
 process.env.BOT_API_BASE_URL = "http://127.0.0.1:8081/bot";
 
+import { LOGIN_INTERNAL_FAILED } from "../src/bot/texts.ts";
 import { AuthService, type DeviceAuthTransport } from "../src/services/auth.ts";
 import type { UsersDb } from "../src/storage/users.ts";
 
@@ -209,6 +210,45 @@ test("refreshToken — библиотека бросает → null, ничег�
   const result = await auth.refreshToken(5, "OLD_RT");
   assert.equal(result, null);
   assert.deepEqual(saved, []);
+});
+
+test("refreshToken — ответ без access_token → null, рабочая пара в БД не затирается", async () => {
+  const { db, saved } = mkUsersDb();
+  const lib: DeviceAuthTransport = {
+    requestDeviceCode: async () => {
+      throw new Error("не должен вызываться");
+    },
+    pollDeviceTokenOnce: async () => {
+      throw new Error("не должен вызываться");
+    },
+    refreshAccessToken: async () => ({ refreshToken: "RT2", expiresIn: 1800 }) as never,
+  };
+  const auth = new AuthService(db, lib, fastClock().opts);
+  assert.equal(await auth.refreshToken(5, "OLD_RT"), null);
+  assert.deepEqual(saved, []);
+});
+
+test("pollLoop — подтверждение без access_token не сохраняется, зовётся onFailure", async () => {
+  const { db, saved } = mkUsersDb();
+  const lib: DeviceAuthTransport = {
+    requestDeviceCode: codeOf(300),
+    pollDeviceTokenOnce: async () => ({ refreshToken: "RT", expiresIn: 10 }) as never,
+    refreshAccessToken: async () => {
+      throw new Error("не должен вызываться");
+    },
+  };
+  const failures: string[] = [];
+  const auth = new AuthService(db, lib, fastClock().opts);
+  const state = await auth.startDeviceAuth(
+    1,
+    () => {},
+    (_id, reason) => {
+      failures.push(reason);
+    },
+  );
+  await state!.done;
+  assert.deepEqual(saved, []);
+  assert.deepEqual(failures, [LOGIN_INTERNAL_FAILED]);
 });
 
 const codeOf =

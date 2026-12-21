@@ -10,7 +10,7 @@ import { trackUrl } from "../../yandex/urls.ts";
 import { senderHandleOf } from "../captions.ts";
 import { buildCardImage, mintCardFileId } from "../cardBuilder.ts";
 import type { Container } from "../container.ts";
-import { cardRetryMarkup, nowPlayingMarkup, progressMarkup, retryMarkup, trackMarkup } from "../markup.ts";
+import { cardRetryMarkup, nowPlayingMarkup, progressMarkup, retryMarkup } from "../markup.ts";
 import {
   DEGRADED_NOTE,
   type DeliverResult,

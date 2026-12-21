@@ -13,14 +13,16 @@
 # автоматически) и НЕ запускается обратно — после проверки запусти руками.
 #
 # переменные: NOWYM_BACKUP_DIR (/var/backups/nowym), NOWYM_PG_MODE=docker,
-# NOWYM_PM2_NAME (nowym-ts), NOWYM_PM2_USER (rage — владелец pm2).
+# NOWYM_PM2_NAME (nowym-ts), NOWYM_PM2_USER (пусто: pm2 от текущего пользователя,
+# под root — PM2_HOME=/root/.pm2, как на проде; задайте имя, чтобы под root
+# звать `sudo -u <имя> pm2`).
 set -euo pipefail
 umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BACKUP_DIR="${NOWYM_BACKUP_DIR:-/var/backups/nowym}"
 PM2_NAME="${NOWYM_PM2_NAME:-nowym-ts}"
-PM2_USER="${NOWYM_PM2_USER:-rage}"
+PM2_USER="${NOWYM_PM2_USER:-}"
 
 usage() { sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 die() { echo "restore: $*" >&2; exit 1; }
@@ -62,6 +64,17 @@ if [ "$yes" -ne 1 ]; then
   exit 2
 fi
 
+# --- pm2 от нужного пользователя (как в update.sh/rollback.sh) ---
+pm2u() {
+  if [ -n "$PM2_USER" ] && [ "$(id -u)" -eq 0 ]; then
+    sudo -u "$PM2_USER" pm2 "$@"
+  elif [ "$(id -u)" -eq 0 ]; then
+    PM2_HOME="${PM2_HOME:-/root/.pm2}" pm2 "$@"
+  else
+    pm2 "$@"
+  fi
+}
+
 # --- останавливаем бота ---
 bot_mode=none
 if [ "$docker_mode" -eq 1 ] || { command -v docker >/dev/null 2>&1 && [ -n "$(dc ps -q bot 2>/dev/null || true)" ]; }; then
@@ -72,8 +85,7 @@ fi
 case "$bot_mode" in
   docker) dc stop bot ;;
   pm2)
-    if [ "$(id -u)" -eq 0 ] && [ -n "$PM2_USER" ]; then sudo -u "$PM2_USER" pm2 stop "$PM2_NAME" || true
-    else pm2 stop "$PM2_NAME" || true; fi ;;
+    pm2u stop "$PM2_NAME" || true ;;
   *) echo "pm2/docker не найдены — убедись, что бот остановлен" >&2 ;;
 esac
 
@@ -91,6 +103,6 @@ done
 echo "готово. Бот остановлен (режим: $bot_mode). Дальше:"
 case "$bot_mode" in
   docker) echo "  docker compose up -d bot" ;;
-  pm2) echo "  sudo -u $PM2_USER pm2 start $PM2_NAME   # затем: curl -fsS http://127.0.0.1:8443/health" ;;
+  pm2) echo "  pm2 start $PM2_NAME   # затем: curl -fsS http://127.0.0.1:8443/health" ;;
   *) echo "  запусти бота" ;;
 esac

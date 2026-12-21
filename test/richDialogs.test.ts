@@ -149,7 +149,6 @@ test("настройки: три раздела, оба rich-тумблера ж
 });
 
 test("радио-окно: варианты по два в ряд, текущее « ✓» подсвечено, последняя — «назад»", async () => {
-  const container = { getUserSettings: async () => base } as unknown as Container;
   const view = await viewOf("s_quality", base);
   const kb = view.keyboard ?? [];
   assert.deepEqual(

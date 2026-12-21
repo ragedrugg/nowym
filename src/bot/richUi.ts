@@ -14,11 +14,8 @@ import type {
   SwitchInlineQueryChosenChat,
   WebAppInfo,
 } from "@yaebal/types";
-import { getLogger } from "../infra/logging.ts";
 import { LRUMap } from "../infra/lruMap.ts";
 import { emojiForIcon } from "./iconSet.ts";
-
-const log = getLogger("bot.richui");
 
 // На границе yaebal уже раскрыл FormatResult в текст и UTF-16 offsets.
 export function uiBlocks(text: string, entities: MessageEntity[] = [], caption = false): InputRichBlock[] | null {
@@ -418,7 +415,7 @@ const METHODS =
 
 export function richUiFetch(transport: typeof fetch, o: RichUiOptions = {}): typeof fetch {
   let unsupportedUntil = 0;
-  const enabled = async (method: string, p: Params): Promise<boolean> => {
+  const enabled = async (_method: string, p: Params): Promise<boolean> => {
     if (typeof p.chat_id === "number" && p.chat_id > 0 && o.richForChat) {
       // сбой чтения настройки не должен ломать отправку
       try {
