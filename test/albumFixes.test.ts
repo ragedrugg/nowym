@@ -29,7 +29,7 @@ function harness(quality: string) {
   const log = {
     dbTiers: [] as string[],
     infoQuality: [] as string[],
-    prepTiers: [] as string[],
+    groups: [] as string[][],
     upTiers: [] as string[],
   };
   const edits: { text: unknown; reply_markup?: unknown }[] = [];
@@ -43,11 +43,7 @@ function harness(quality: string) {
     deleteInflight: async () => undefined,
   } as unknown as CacheDb;
   const cache = {
-    prepareTrackPayload: async (_id: string, _u: unknown, _m: unknown, _c: string, tier: string) => {
-      log.prepTiers.push(tier);
-      return [Buffer.from("x"), null];
-    },
-    uploadToChannel: async (id: string, _a: unknown, _c: unknown, _m: unknown, _codec: string, tier: string) => {
+    downloadAndCacheTrack: async (id: string, _u: unknown, _m: unknown, _c: string, tier: string) => {
       log.upTiers.push(tier);
       return `F${id}`;
     },
@@ -56,7 +52,10 @@ function harness(quality: string) {
   const bot = {
     api: {
       sendAudio: async () => ({}),
-      sendMediaGroup: async (p: { media: unknown[] }) => p.media.map(() => ({})),
+      sendMediaGroup: async (p: { media: { media: string }[] }) => {
+        log.groups.push(p.media.map((m) => m.media));
+        return p.media.map(() => ({}));
+      },
       editMessageText: async (p: { text: unknown; reply_markup?: unknown }) => {
         edits.push(p);
         return {};
@@ -96,7 +95,7 @@ test("альбом, «экономичное»: economy-тир кэша, getBest
   await h.send([t("1"), t("2")]);
   assert.deepEqual(h.log.dbTiers, ["economy", "economy"]);
   assert.deepEqual(h.log.infoQuality, ["economy", "economy"]);
-  assert.deepEqual(h.log.prepTiers, ["economy", "economy"]);
+  assert.deepEqual(h.log.groups, [["F1", "F2"]]);
   assert.deepEqual(h.log.upTiers, ["economy", "economy"]);
 });
 

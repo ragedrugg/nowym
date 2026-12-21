@@ -1,5 +1,5 @@
 /** Обложки яндекса. */
-import type { HttpClient } from "../infra/http.ts";
+import { type HttpClient, readBodyLimited } from "../infra/http.ts";
 import { getLogger } from "../infra/logging.ts";
 
 const log = getLogger("yandex.media");
@@ -24,7 +24,8 @@ export async function fetchCover(url: string, http: HttpClient): Promise<Buffer 
   if (!url) return null;
   try {
     const res = await http.request(url);
-    if (res.status === 200) return Buffer.from(await res.body.arrayBuffer());
+    if (res.status === 200)
+      return await readBodyLimited(res.body, 8 * 1024 ** 2, Number(res.headers["content-length"]));
     await res.body.dump();
     log.warning(`обложка HTTP ${res.status}: ${url}`);
   } catch (e) {

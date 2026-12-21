@@ -12,12 +12,13 @@
  *
  * На любую ошибку — исходник без тегов. */
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AudioFile, TagLib } from "taglib-wasm";
 import { getLogger } from "../infra/logging.ts";
 import { botMention } from "../infra/text.ts";
+import { MAX_TRACK_BYTES } from "../yandex/metadata.ts";
 import type { TrackMetadata } from "../yandex/types.ts";
 
 const log = getLogger("tagging");
@@ -159,8 +160,10 @@ export class TaggingService {
       const timeoutMs = Math.max(FFMPEG_TIMEOUT_MS, Math.round((metadata.duration || 0) / 6) * 1000);
       const ok = await this.runFfmpeg(args, timeoutMs);
       if (!ok) return audioData;
+      if ((await stat(outPath)).size > MAX_TRACK_BYTES) throw new RangeError("ffmpeg output too large");
       return await readFile(outPath);
     } catch (e) {
+      if (e instanceof RangeError) throw e;
       log.error(`ошибка записи тегов (${codec}, transform): ${e}`);
       return audioData;
     } finally {
