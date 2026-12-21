@@ -85,6 +85,7 @@ test("inline: готовый трек, ссылка на альбом и зам�
     richRequest("editMessageMedia", { inline_message_id: "xyz", media: { type: "photo", media: "PHOTO" } })?.method,
     "editMessageText",
   );
+  assert.equal(richRequest("sendPhoto", { chat_id: 1, photo: "PHOTO", reply_markup: { inline_keyboard: [] } } as never)?.method, "sendRichMessage");
   assert.equal(richRequest("sendAudio", { chat_id: -100, audio: "FILE" }), null);
 });
 test("итог выгрузки: счётчик, время и свёрнутый список пропусков", () => {

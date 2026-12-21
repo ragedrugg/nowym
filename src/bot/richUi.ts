@@ -201,6 +201,7 @@ interface Params extends Omit<MediaFields, "media"> {
   chat_id?: string | number;
   inline_message_id?: string;
   audio?: string;
+  photo?: string;
   text?: string;
   entities?: MessageEntity[];
   rich_message?: unknown;
@@ -229,7 +230,7 @@ export function richRequest(method: string, input: Params) {
     const results = input.results.map(richResult);
     return results.some((r, i) => r !== input.results![i]) ? { method, params: { ...input, results } } : null;
   }
-  const { text, entities, link_preview_options, media, audio, caption, caption_entities, ...rest } = input;
+  const { text, entities, link_preview_options, media, audio, photo, caption, caption_entities, ...rest } = input;
   if (
     rest.rich_message ||
     rest.parse_mode ||
@@ -242,9 +243,11 @@ export function richRequest(method: string, input: Params) {
       ? mediaBlocks(media)
       : method === "sendAudio" && Number(rest.chat_id) > 0
         ? mediaBlocks({ type: "audio", media: audio, caption, caption_entities })
-        : (method === "sendMessage" || method === "editMessageText") && text
-          ? uiBlocks(text, entities)
-          : null;
+        : method === "sendPhoto" && Number(rest.chat_id) > 0
+          ? mediaBlocks({ type: "photo", media: photo, caption, caption_entities })
+          : (method === "sendMessage" || method === "editMessageText") && text
+            ? uiBlocks(text, entities)
+            : null;
   return blocks
     ? {
         method: method.startsWith("send") ? "sendRichMessage" : "editMessageText",
@@ -267,7 +270,7 @@ export function installRichUi(bot: Bot) {
   let unsupportedUntil = 0;
   const passthrough = new WeakSet<object>();
   bot.onApiCall(
-    ["sendMessage", "editMessageText", "editMessageMedia", "answerInlineQuery", "sendAudio"],
+    ["sendMessage", "editMessageText", "editMessageMedia", "answerInlineQuery", "sendAudio", "sendPhoto"],
     async ({ method, params }, next) => {
       if (
         !params ||
