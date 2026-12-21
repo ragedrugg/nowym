@@ -9,6 +9,7 @@ import { richUiEnabled } from "../storage/settings.ts";
 import type { Container } from "./container.ts";
 import { createMenuDialogs, dialogAnswerGate } from "./dialogs.ts";
 import { registerHandlers } from "./handlers/index.ts";
+import { registerWidgetHandlers } from "./handlers/widgets.ts";
 import { mordaRetry } from "./mordaRetry.ts";
 import { richUiFetch } from "./richUi.ts";
 import type { AppBot } from "./types.ts";
@@ -35,7 +36,14 @@ export const RUNNER_CONCURRENCY = 512;
 /** allowed_updates: только типы, на которые есть хендлеры (registerHandlers + morda). Полный
  * список Bot API (updateNames) гнал бы лишние апдейты (chat_member, реакции, business_*) —
  * каждый занимает слот раннера, а старый local-сервер мог бы отвергнуть незнакомые имена. */
-export const ALLOWED_UPDATES = ["message", "callback_query", "inline_query", "chosen_inline_result"];
+export const ALLOWED_UPDATES = [
+  "message",
+  "callback_query",
+  "inline_query",
+  "chosen_inline_result",
+  "widget_query",
+  "shared_widget_query",
+];
 
 export interface BuildBotOptions {
   token: string;
@@ -82,6 +90,7 @@ export function buildBot(o: BuildBotOptions): AppBot {
   });
 
   registerHandlers(bot, o.container);
+  registerWidgetHandlers(bot);
 
   // Ловит исключения в хендлерах, чтобы throw не ронял обработку апдейта целиком.
   // kind — как у GramIO onError: TELEGRAM для ответов Bot API, иначе UNKNOWN.

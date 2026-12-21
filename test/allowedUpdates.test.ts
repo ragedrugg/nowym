@@ -19,5 +19,12 @@ test("ALLOWED_UPDATES покрывает все типы апдейтов, на 
 });
 
 test("ALLOWED_UPDATES не тянет полный список Bot API", () => {
-  assert.deepEqual([...ALLOWED_UPDATES].sort(), ["callback_query", "chosen_inline_result", "inline_query", "message"]);
+  assert.deepEqual([...ALLOWED_UPDATES].sort(), [
+    "callback_query",
+    "chosen_inline_result",
+    "inline_query",
+    "message",
+    "shared_widget_query",
+    "widget_query",
+  ]);
 });
