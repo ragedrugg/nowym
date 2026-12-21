@@ -12,7 +12,7 @@ const TOKEN = "test-token-oneshot";
 const STATE_FRAME = JSON.stringify({
   player_state: {
     player_queue: { playable_list: [{ playable_id: "1" }], current_playable_index: 0 },
-    status: { paused: true, duration_ms: 1000, progress_ms: 0 },
+    status: { paused: true, duration_ms: 1000, progress_ms: 1500 },
   },
 });
 
@@ -78,13 +78,20 @@ after(async () => {
   assert.deepEqual(unhandled, [], "unhandled rejections");
 });
 
-function service(): YnisonService {
-  return new YnisonService({ tracks: async () => [{ id: "1" }] } as unknown as LibClient, TOKEN, {
+function service(track: Record<string, unknown> = { id: "1" }): YnisonService {
+  return new YnisonService({ tracks: async () => [track] } as unknown as LibClient, TOKEN, {
     redirectUrl: `ws://127.0.0.1:${port}/redirect`,
     stateUrl: () => `ws://127.0.0.1:${port}/state`,
     retryBackoffMs: 10,
   });
 }
+
+test("getCurrentTrack: progress ограничен каталожной длительностью, а не устаревшим state duration", async () => {
+  behaviors = ["ok"];
+  const r = await service({ id: "1", durationMs: 200_000 }).getCurrentTrack();
+  assert.equal(r.duration_ms, 200_000);
+  assert.equal(r.progress_ms, 1500);
+});
 
 test("unauthorized: ровно одна попытка, понятная причина", async () => {
   behaviors = ["unauthorized", "ok"];

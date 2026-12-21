@@ -172,14 +172,15 @@ export class YnisonService {
 
     const tracks = (await this.lib.tracks([playableId])) as unknown as YaTrack[];
     const track = tracks.length > 0 ? tracks[0]! : null;
+    const durationMs = track?.durationMs && track.durationMs > 0 ? track.durationMs : state.durationMs;
 
     return {
       track,
       paused: state.paused,
-      duration_ms: state.durationMs,
+      duration_ms: durationMs,
       progress_ms: liveProgressMs(
         state.progressMs,
-        state.durationMs,
+        durationMs,
         state.paused,
         state.timestampMs,
         state.playbackSpeed,

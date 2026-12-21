@@ -12,6 +12,7 @@ import {
   type Track as LibTrack,
   RealtimeClient,
   type RealtimeOptions,
+  type YnisonState,
   YnisonDeviceDisplacedError,
   YnisonUnauthorizedError,
 } from "@dvxch/yandex-music";
@@ -23,7 +24,7 @@ import { normalizeCoverUrl } from "../yandex/media.ts";
 import { formatArtists } from "../yandex/metadata.ts";
 import type { YaTrack } from "../yandex/types.ts";
 import { trackUrl } from "../yandex/urls.ts";
-import type { CurrentTrack } from "../yandex/ynison.ts";
+import { liveProgressMs, type CurrentTrack } from "../yandex/ynison.ts";
 
 const log = getLogger("services.now_playing");
 
@@ -49,7 +50,7 @@ const RECENT_HISTORY_MAX = 20;
 /** то, что watcher берёт от RealtimeClient (для подмены в тестах). */
 export type RealtimeLike = Pick<
   RealtimeClient,
-  "on" | "start" | "stop" | "terminalError" | "nowPlaying" | "lastStateAgeMs"
+  "on" | "start" | "stop" | "terminalError" | "nowPlaying" | "lastStateAgeMs" | "state"
 >;
 
 export interface WatcherDeps {
@@ -127,11 +128,16 @@ export class NowPlayingWatcher extends EventEmitter {
   getCurrentSnapshot(): Pick<CurrentTrack, "track" | "paused" | "duration_ms" | "progress_ms"> | null {
     const np = this.rt?.nowPlaying;
     if (!np || np.track === null) return null;
+    const state = this.rt?.state as YnisonState | null | undefined;
+    const durationMs = np.track.durationMs && np.track.durationMs > 0 ? np.track.durationMs : np.durationMs;
+    const progressMs = state
+      ? liveProgressMs(state.progressMs, durationMs, state.paused, state.timestampMs, state.playbackSpeed)
+      : np.progressMs;
     return {
       track: np.track as unknown as YaTrack,
       paused: np.paused,
-      duration_ms: np.durationMs,
-      progress_ms: np.progressMs,
+      duration_ms: durationMs,
+      progress_ms: progressMs,
     };
   }
 
