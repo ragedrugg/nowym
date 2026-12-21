@@ -77,6 +77,11 @@ async function currentTrackOf(
   return yandex.getCurrentTrack();
 }
 
+/** Ynison duration may lag during a track switch; catalog duration is authoritative. */
+function trackDurationMs(track: CurrentTrack["track"], stateDurationMs: number): number {
+  return track?.durationMs && track.durationMs > 0 ? track.durationMs : stateDurationMs;
+}
+
 /** защита от двойного тапа: у юзера одновременно идёт одна отправка трека/карточки. */
 const busyUsers = new Set<number>();
 
@@ -150,7 +155,7 @@ async function renderNowPlayingLocked(
         checkLimit: false,
         card: {
           progressMs: current?.progress_ms ?? 0,
-          durationMs: current?.duration_ms ?? 0,
+          durationMs: trackDurationMs(track, current?.duration_ms ?? 0),
           paused: Boolean(current?.paused),
         },
       });
@@ -166,7 +171,7 @@ async function renderNowPlayingLocked(
       title,
       artist,
       progressMs: current?.progress_ms ?? 0,
-      durationMs: current?.duration_ms ?? 0,
+      durationMs: trackDurationMs(track, current?.duration_ms ?? 0),
       paused: Boolean(current?.paused),
       senderHandle,
       meta: buildCardMeta(track),
@@ -369,7 +374,11 @@ export function deepLinkCardPosition(container: Container, userId: number, track
   if (watcher !== null && watcher.ownerId === userId) {
     const snap = watcher.getCurrentSnapshot();
     if (snap?.track && String(snap.track.id) === trackId) {
-      return { progressMs: snap.progress_ms ?? 0, durationMs: snap.duration_ms ?? 0, paused: Boolean(snap.paused) };
+      return {
+        progressMs: snap.progress_ms ?? 0,
+        durationMs: trackDurationMs(snap.track, snap.duration_ms ?? 0),
+        paused: Boolean(snap.paused),
+      };
     }
   }
   return { progressMs: 0, durationMs: 0, paused: false };

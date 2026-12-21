@@ -221,6 +221,16 @@ test("renderNowPlaying: rich ON: позиция из снапшота, один 
   );
 });
 
+test("renderNowPlaying: полная длительность берётся из трека при устаревшем Ynison state", async () => {
+  const { container, renders } = mkContainer({
+    snap: { track: track(), progress_ms: 42000, duration_ms: 1000, paused: false },
+    owner: 1,
+  });
+  const { bot } = mkBot();
+  await renderNowPlaying(bot, 10, user, container, 5);
+  assert.equal(renders[0]!.durationMs, 200000);
+});
+
 test("sendCurrentTrack (кнопка меню): rich ON: один sendRichMessage с позицией снапшота", async () => {
   const { container, renders } = mkContainer({ snap, owner: 1 });
   const { bot, calls } = mkBot();
