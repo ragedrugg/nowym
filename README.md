@@ -325,6 +325,18 @@ crash-loop с `ERR_MODULE_NOT_FOUND 'tsx'`. Один раз пересоздай
 pm2 delete nowym-ts && pm2 start ecosystem.config.cjs && pm2 save
 ```
 
+**Автообновление с GitHub** — `scripts/update.sh [ветка]`: fetch → fast-forward до
+`origin/<ветка>` (по умолчанию текущая) → `npm ci` только если изменился
+`package-lock.json` → `typecheck` + `npm test` → `pm2 restart nowym-ts` → `/health`.
+Любой сбой после переключения — автокат на прежний коммит и код ≠ 0; перед
+обновлением кладёт копию дерева `nowym.prev-<STAMP>` (для `rollback.sh`). Грязное
+дерево без `--force` не трогает. Ключи: `--sha <commit>`, `--force` (также откат на
+старый коммит), `--skip-checks`, `--skip-install`, `--no-snapshot`.
+
+```bash
+*/10 * * * * PATH=/usr/local/bin:$PATH /home/rage/nowym/scripts/update.sh >> /var/log/nowym-update.log 2>&1
+```
+
 ### Бэкапы
 
 `nowym_users` хранит зашифрованные OAuth-токены — потеря базы означает,
