@@ -271,10 +271,16 @@ push({
 });
 const menu = await waitFor((c) => c.method === "sendRichMessage" && c.params.chat_id === USER.id, "/start → sendRichMessage");
 check(JSON.stringify(menu?.params.rich_message??{}).includes('"heading"'),"заголовок меню");
-const kb = (menu?.params.reply_markup as { inline_keyboard?: { text: string; callback_data?: string }[][] } | undefined)
-  ?.inline_keyboard;
-check(kb?.flat().every((b) => !b.callback_data || b.callback_data.startsWith("dlg:")), "меню: кнопки morda (dlg:…)");
-const helpBtn = kb?.flat().find((b) => b.text.includes(MENU_BTN.help));
+check(menu?.params.reply_markup === undefined, "меню: кнопки не инлайном — reply_markup нет");
+// кнопки rich-сообщения: блоки buttons; текст кнопки — строка или RichText (custom_emoji + подпись)
+const btnText = (b: { text?: unknown }): string =>
+  Array.isArray(b.text) ? b.text.map((p) => (typeof p === "string" ? p : "")).join("") : String(b.text ?? "");
+const menuBtns = ((menu?.params.rich_message as { blocks?: { type: string; buttons?: { text?: unknown; callback_data?: string }[] }[] } | undefined)?.blocks ?? [])
+  .filter((b) => b.type === "buttons")
+  .flatMap((b) => b.buttons ?? []);
+check(menuBtns.length > 0, "меню: есть блок buttons");
+check(menuBtns.every((b) => !b.callback_data || b.callback_data.startsWith("dlg:")), "меню: кнопки morda (dlg:…)");
+const helpBtn = menuBtns.find((b) => btnText(b).includes(MENU_BTN.help));
 check(helpBtn?.callback_data, "меню: кнопка «что умею»");
 
 // 2) inline без токена
@@ -295,8 +301,10 @@ const iq2 = await waitFor(
 const res0 = (iq2?.params.results as Record<string, unknown>[] | undefined)?.[0];
 check(JSON.stringify(res0?.input_message_content ?? {}).includes('"rich_message"') && JSON.stringify(res0?.input_message_content).includes("CACHED_FID"), "inline: rich-аудио по file_id");
 check(
-  JSON.stringify(res0?.reply_markup).includes("like:t:42"),
-  "inline: InlineKeyboard сериализован в reply_markup (♥)",
+  JSON.stringify((res0?.input_message_content as { rich_message?: { blocks?: unknown[] } } | undefined)?.rich_message?.blocks ?? []).includes(
+    "like:t:42",
+  ) && res0?.reply_markup === undefined,
+  "inline: кнопки блока buttons внутри rich_message (♥), без reply_markup",
 );
 check(iq2?.params.is_personal === true, "inline: is_personal");
 

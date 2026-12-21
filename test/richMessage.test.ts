@@ -10,7 +10,9 @@ import {
   type MintedCard,
   makeRichSend,
   type RichAudio,
-  richTrackMarkup,
+  richNowPlayingButtons,
+  richTrackButtons,
+  withRichButtons,
 } from "../src/bot/richMessage.ts";
 import type { ApiBot as Bot } from "../src/bot/types.ts";
 
@@ -108,21 +110,37 @@ test("buildRichCardTrack: degraded добавляет подпись тольк�
   assert.equal(typeof blocks[1].audio.media, "string");
 });
 
-test("richTrackMarkup: none => undefined; иначе есть like:t:<id>", () => {
-  assert.equal(richTrackMarkup("77", "none"), undefined);
+test("richTrackButtons: none => пусто; иначе ♥ + «открыть» теми же ссылками, что trackMarkup", () => {
+  assert.deepEqual(richTrackButtons("77", "none"), []);
   for (const layout of ["button", "both", "text"]) {
-    assert.ok(JSON.stringify(richTrackMarkup("77", layout)).includes("like:t:77"));
+    const b = richTrackButtons("77", layout);
+    assert.equal(b[0]?.callback_data, "like:t:77");
+    assert.equal(b[0]?.text, "♥");
+    assert.ok(b[1]?.url?.includes("/track/77"));
+    assert.equal("style" in (b[1] ?? {}), false);
   }
+  assert.ok(richNowPlayingButtons(77, "nowbot")[0]?.url?.includes("start=track_77"));
+  assert.equal(richNowPlayingButtons(77, null).length, 1);
 });
 
-test("makeRichSend: чат => sendRichMessage(chat_id, rich_message, reply_markup)", async () => {
+test("withRichButtons: кнопки последним блоком, старые buttons заменяются; без кнопок rich не меняется", () => {
+  const base = rich();
+  const first = withRichButtons(base, richTrackButtons("77", "button"));
+  assert.deepEqual(first.blocks?.map((b) => b.type), ["photo", "audio", "buttons"]);
+  const again = withRichButtons(first, richTrackButtons("78", "button"));
+  assert.equal(again.blocks?.filter((b) => b.type === "buttons").length, 1);
+  assert.ok(JSON.stringify(again).includes("like:t:78") && !JSON.stringify(again).includes("like:t:77"));
+  assert.equal(withRichButtons(base, []), base);
+});
+
+test("makeRichSend: чат => sendRichMessage(chat_id, rich_message), без reply_markup", async () => {
   const { bot, calls } = stubBot();
-  await makeRichSend(bot, { kind: "chat", chatId: 10 }, "MK" as never)(rich());
+  await makeRichSend(bot, { kind: "chat", chatId: 10 })(withRichButtons(rich(), richTrackButtons("77", "button")));
   assert.equal(calls.length, 1);
   assert.equal(at(calls, 0).method, "sendRichMessage");
   assert.equal(at(calls, 0).params.chat_id, 10);
-  assert.deepEqual(at(calls, 0).params.rich_message, rich());
-  assert.equal(at(calls, 0).params.reply_markup, "MK");
+  assert.equal("reply_markup" in at(calls, 0).params, false);
+  assert.ok(JSON.stringify(at(calls, 0).params.rich_message).includes('"buttons"'));
 });
 
 test("makeRichSend: inline => editMessageText(inline_message_id, rich_message) без text", async () => {
@@ -290,14 +308,19 @@ test("логи не содержат токен бота", async (t) => {
   assert.ok(!lines.join("").includes("123456:ABC"));
 });
 
-test("chatRichSenders.sendRich: один sendRichMessage с chat_id, rich_message, reply_markup", async () => {
+test("chatRichSenders.sendRich: один sendRichMessage с chat_id и кнопками блоком (без reply_markup)", async () => {
   const { bot, calls } = stubBot();
   const { sendRich } = chatRichSenders(bot, 10, { trackId: "77", trackLayout: "button", botUsername: "nowbot" });
   await sendRich(rich());
   assert.equal(calls.length, 1);
   assert.equal(at(calls, 0).method, "sendRichMessage");
   assert.equal(at(calls, 0).params.chat_id, 10);
-  assert.ok(JSON.stringify(at(calls, 0).params.reply_markup).includes("like:t:77"));
+  assert.equal("reply_markup" in at(calls, 0).params, false);
+  assert.ok(JSON.stringify(at(calls, 0).params.rich_message).includes("like:t:77"));
+  assert.equal(
+    (at(calls, 0).params.rich_message as { blocks: { type: string }[] }).blocks.at(-1)?.type,
+    "buttons",
+  );
 });
 
 test("chatRichSenders.fallback: sendPhoto (карточка + start=track_) затем sendAudio", async () => {

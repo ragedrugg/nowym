@@ -32,7 +32,7 @@ import { type Context, format, type Middleware, type StorageAdapter, type User }
 import { getLogger } from "../infra/logging.ts";
 import { incCounter } from "../infra/metrics.ts";
 import type { DeviceAuthState } from "../services/auth.ts";
-import { CARD_ASPECTS, CARD_TOGGLES, type CardToggleName, type UserSettings } from "../storage/settings.ts";
+import { CARD_ASPECTS, CARD_TOGGLES, type CardToggleName, richUiEnabled, type UserSettings } from "../storage/settings.ts";
 import type { Container } from "./container.ts";
 import { renderNowPlaying, sendCurrentTrack } from "./handlers/common.ts";
 import { iconFor } from "./iconSet.ts";
@@ -65,11 +65,14 @@ import {
   loginFailed,
   loginFailureReason,
   loginOk,
+  lookRootText,
   MENU_BTN,
   NOT_LOGGED_IN,
+  onOffLabel,
   qualityPickText,
   richLabel,
   richToggleText,
+  richUiToggleText,
   STALE_MENU,
   savedToast,
   sendModePickText,
@@ -103,10 +106,6 @@ export type ClickCtx = {
 };
 type OnClick = (ctx: ClickCtx) => Promise<void>;
 
-const richCurrent = (s: UserSettings): string => (s.rich_messages ? "on" : "off");
-const richSave = async (c: Container, userId: number, v: string): Promise<string> =>
-  (await c.settingsDb.setRichMessages(userId, v === "on")) ? "on" : "off";
-
 /** onClick stateless-радио: сохранить в БД, сбросить кэш настроек юзера, ре-рендер. */
 const radioOnClick =
   (container: Container, label: (v: string) => string, save: (userId: number, v: string) => Promise<string>) =>
@@ -117,18 +116,44 @@ const radioOnClick =
     ctx.dialog.invalidate();
   };
 
-/** тумблер «карточка+трек»: инвертирует текущее значение, сохраняет, ре-рендер. */
-const richToggleOnClick =
-  (container: Container): OnClick =>
+/** onClick тумблера: инвертирует текущее значение, сохраняет, сбрасывает кэш, ре-рендер. */
+const toggleOnClick =
+  (
+    container: Container,
+    current: (s: UserSettings) => boolean,
+    save: (userId: number, v: boolean) => Promise<boolean>,
+    text: (on: boolean) => string,
+  ): OnClick =>
   async (ctx) => {
     const s = await container.getUserSettings(ctx.from.id);
-    const applied = await richSave(container, ctx.from.id, richCurrent(s) === "on" ? "off" : "on");
+    const applied = await save(ctx.from.id, !current(s));
     container.invalidateUserSettings(ctx.from.id);
-    await safeAnswerCb(ctx, richToggleText(richLabel(applied)));
+    await safeAnswerCb(ctx, text(applied));
     ctx.dialog.invalidate();
   };
 
-export { radioOnClick, richCurrent, richLabel, richSave, richToggleOnClick, settingsMainText };
+/** тумблер «карточка+трек» (окно «оформление»). */
+const richCurrent = (s: UserSettings): string => (s.rich_messages ? "on" : "off");
+const richSave = async (c: Container, userId: number, v: string): Promise<string> =>
+  (await c.settingsDb.setRichMessages(userId, v === "on")) ? "on" : "off";
+const richToggleOnClick = (container: Container): OnClick =>
+  toggleOnClick(
+    container,
+    (s) => s.rich_messages,
+    (u, v) => container.settingsDb.setRichMessages(u, v),
+    (on) => richToggleText(richLabel(on ? "on" : "off")),
+  );
+
+/** тумблер общего rich-оформления (меню, статусы, кнопки); по умолчанию вкл. */
+const richUiToggleOnClick = (container: Container): OnClick =>
+  toggleOnClick(
+    container,
+    richUiEnabled,
+    (u, v) => container.settingsDb.setRichUi(u, v),
+    (on) => richUiToggleText(onOffLabel(on)),
+  );
+
+export { radioOnClick, richCurrent, richLabel, richSave, richToggleOnClick, richUiToggleOnClick, settingsMainText };
 
 type BtnStyle = "danger" | "primary" | "success";
 type Chrome = { label: string; icon?: string; style?: BtnStyle };
@@ -315,10 +340,11 @@ export function buildMenuDialog(bot: ApiBot, container: Container): DialogDef {
     await ctx.dialog.replace("main");
   };
 
-  // карточка+трек — один тумблер прямо в разделе «карточка», без отдельного окна
+  // тумблеры окна «оформление»: rich-оформление (общий) и «карточка+трек»
+  const onRichUiToggle: OnClick = richUiToggleOnClick(container);
   const onRichToggle: OnClick = richToggleOnClick(container);
 
-  // stateless-радио — источник истины settingsDb (Postgres); текущий пункт помечен « ✓»
+  // stateless-радио — источник истины settingsDb (Postgres); текущий пункт помечен « ✓» и подсвечен
   const radio = (
     s: UserSettings,
     opts: {
@@ -335,6 +361,7 @@ export function buildMenuDialog(bot: ApiBot, container: Container): DialogDef {
       {
         id: `${opts.id}:${v}`,
         label: v === cur ? `${opts.label(v)} ✓` : opts.label(v),
+        ...(v === cur ? { style: "success" as const } : {}),
         onClick: click((ctx) => onClick(ctx, v)),
       },
     ]);
@@ -364,12 +391,12 @@ export function buildMenuDialog(bot: ApiBot, container: Container): DialogDef {
   const home = (): DialogButton => navBtn("🏠", "⌂", MENU_BTN.home, "main", "primary");
   const help = (): DialogButton => navBtn("❓", "?", MENU_BTN.help, "help");
 
-  // радио-окно настроек: пункты по одному в ряд + «назад»
+  // радио-окно настроек: варианты по два в ряд + «назад»
   const radioWindow =
     (text: () => WindowView["text"], backTo: string, opts: Parameters<typeof radio>[1]) =>
     async (ctx: DialogContext): Promise<WindowView> => {
       const s = await settingsOf(ctx);
-      return { text: text(), keyboard: [...radio(s, opts), [back(backTo)]] };
+      return { text: text(), keyboard: [...chunk(radio(s, opts).flat(), 2), [back(backTo)]] };
     };
 
   const richIcon = iconFor("📨"); // 🧩 уже у «подпись и кнопки»
@@ -403,7 +430,10 @@ export function buildMenuDialog(bot: ApiBot, container: Container): DialogDef {
       const s = await settingsOf(ctx);
       return {
         text: settingsMainText(s),
-        keyboard: [[navBtn("🎧", "♪", MENU_BTN.track, "s_track"), navBtn("🖼", "◫", MENU_BTN.card, "s_card")], [home()]],
+        keyboard: [
+          [navBtn("🎧", "♪", MENU_BTN.track, "s_track"), navBtn("🖼", "◫", MENU_BTN.card, "s_card")],
+          [navBtn("✨", "✦", MENU_BTN.look, "s_look"), home()],
+        ],
       };
     },
 
@@ -418,7 +448,7 @@ export function buildMenuDialog(bot: ApiBot, container: Container): DialogDef {
             navBtn("📤", "↥", MENU_BTN.sendMode, "s_sendmode"),
             back("settings"),
           ],
-          1,
+          2,
         ),
       };
     },
@@ -449,24 +479,34 @@ export function buildMenuDialog(bot: ApiBot, container: Container): DialogDef {
 
     s_card: async (ctx) => {
       const s = await settingsOf(ctx);
-      const richText = richToggleText(richLabel(richCurrent(s)));
-      const richBtn: CallbackButton = {
-        id: "rich_toggle",
-        label: richIcon ? richText : `◧ ${richText}`,
-        ...(richIcon ? { icon: richIcon } : {}),
-        onClick: click(onRichToggle),
-      };
       return {
         text: cardRootText(s),
         keyboard: [
-          [
-            navBtn("📝", "▤", MENU_BTN.fields, "s_card_fields"),
-            navBtn("📊", "∿", MENU_BTN.progress, "s_card_progress"),
-          ],
+          [navBtn("📝", "▤", MENU_BTN.fields, "s_card_fields"), navBtn("📊", "∿", MENU_BTN.progress, "s_card_progress")],
           [navBtn("📐", "⬚", MENU_BTN.aspect, "s_card_aspect"), navBtn("🧩", "▦", MENU_BTN.layout, "s_card_layout")],
-          [richBtn],
           [back("settings")],
         ],
+      };
+    },
+
+    // «✨ оформление»: общий тумблер rich-оформления + «карточка + трек»
+    // (второй виден только пока rich включён — иначе ему нечем рисоваться)
+    s_look: async (ctx) => {
+      const s = await settingsOf(ctx);
+      const uiOn = richUiEnabled(s);
+      const uiBtn: DialogButton = {
+        ...chrome("✨", "✦", richUiToggleText(onOffLabel(uiOn)), uiOn ? "success" : undefined),
+        id: "rich_ui_toggle",
+        onClick: click(onRichUiToggle),
+      };
+      const cardTrackBtn: DialogButton = {
+        ...chrome("📨", "◧", richToggleText(richLabel(richCurrent(s))), s.rich_messages ? "success" : undefined),
+        id: "rich_toggle",
+        onClick: click(onRichToggle),
+      };
+      return {
+        text: lookRootText(s),
+        keyboard: [...(uiOn ? [[uiBtn, cardTrackBtn]] : [[uiBtn]]), [back("settings")]],
       };
     },
 

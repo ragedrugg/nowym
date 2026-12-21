@@ -5,6 +5,7 @@ import type { DialogState } from "@yaebal/morda";
 import { Bot, type StorageAdapter, TelegramError } from "yaebal";
 import { getLogger } from "../infra/logging.ts";
 import { incCounter } from "../infra/metrics.ts";
+import { richUiEnabled } from "../storage/settings.ts";
 import type { Container } from "./container.ts";
 import { createMenuDialogs, dialogAnswerGate } from "./dialogs.ts";
 import { registerHandlers } from "./handlers/index.ts";
@@ -51,7 +52,13 @@ export interface BuildBotOptions {
 
 export function buildBot(o: BuildBotOptions): AppBot {
   const apiRoot = apiRootOf(o.apiBaseUrl ?? "");
-  const base = new Bot(o.token, { ...(apiRoot ? { apiRoot } : {}), fetch: richUiFetch(o.fetch ?? globalThis.fetch) });
+  // rich-оформление в личке — по настройке юзера (rich_ui); сбой чтения не должен уронить отправку
+  const base = new Bot(o.token, {
+    ...(apiRoot ? { apiRoot } : {}),
+    fetch: richUiFetch(o.fetch ?? globalThis.fetch, {
+      richForChat: async (userId) => richUiEnabled(await o.container.getUserSettings(userId)),
+    }),
+  });
 
   // гейт ответов на dlg-кнопки — строго ДО плагина morda (см. dialogAnswerGate)
   base.use(dialogAnswerGate());

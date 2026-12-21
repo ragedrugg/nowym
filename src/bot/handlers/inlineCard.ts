@@ -21,7 +21,8 @@ import {
   type MintedCard,
   makeRichSend,
   type RichAudio,
-  richTrackMarkup,
+  richTrackButtons,
+  withRichButtons,
 } from "../richMessage.ts";
 import { safeEditMedia } from "../safeApi.ts";
 import { BTN_PREPARING, CARD_RESULT, cardCaptionText, LYRICS_RESULT, RICH_RESULT } from "../texts.ts";
@@ -146,7 +147,8 @@ export function buildNowPlayingCardResult(
     hideProgress,
   });
 
-  // reply_markup обязателен даже для text/none — иначе tg не отдаёт inline_message_id
+  // кнопки обязательны даже для text/none — иначе tg не отдаёт inline_message_id
+  // (на проводе richUi превратит клавиатуру в блок buttons)
   const initialMarkup =
     cardLayout === "text" || cardLayout === "none"
       ? progressMarkup(String(track.id), BTN_PREPARING)
@@ -163,7 +165,7 @@ export function buildNowPlayingCardResult(
   });
 }
 
-/** Плейсхолдер «карточка + трек» (первый вариант при включённом rich_messages).
+/** Плейсхолдер «карточка + трек» (первый вариант при включённой настройке «карточка + трек»).
  * Позиция замораживается здесь, на inline_query; рендер и трек — после chosen
  * (resolveRichCard). Без сетевых вызовов. */
 export function buildRichNowPlayingResult(
@@ -197,7 +199,7 @@ export function buildRichNowPlayingResult(
     artist,
     title,
     thumb,
-    // url-кнопки: reply_markup обязателен, иначе tg не отдаёт inline_message_id
+    // url-кнопки: без кнопок tg не отдаёт inline_message_id
     markup: nowPlayingMarkup(track.id!, container.botUsername),
   });
 }
@@ -452,7 +454,8 @@ export function inlineRichSenders(
   fallback: (got: FallbackInput) => Promise<void>;
 } {
   return {
-    sendRich: makeRichSend(bot, { kind: "inline", inlineMessageId }, richTrackMarkup(String(o.trackId), o.trackLayout)),
+    sendRich: (rich) =>
+      makeRichSend(bot, { kind: "inline", inlineMessageId })(withRichButtons(rich, richTrackButtons(String(o.trackId), o.trackLayout))),
     fallback: async ({ cardFileId, audio }) => {
       if (cardFileId) {
         const { media, markup } = cardMediaAndMarkup({

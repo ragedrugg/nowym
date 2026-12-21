@@ -62,6 +62,7 @@ test("inline_query: from/query/offset из сырого ctx; ответ сохр
         return [false, 7] as [boolean, number]; // лимитер сработал — ответ без похода в Яндекс
       },
     },
+    getUserSettings: async () => ({}),
   } as unknown as Container;
   const bot = quietBot();
   registerInline(bot, container);
@@ -83,6 +84,7 @@ test("chosen_inline_result: result_id и inline_message_id доходят из s
     inlineOwners: { set: (k: string, v: number) => owners.set(k, v), get: () => null },
     inlineEffects: { set: () => undefined },
     resolveToken: async () => null, // без токена — сразу «войди» на кнопке, без скачивания
+    getUserSettings: async () => ({}),
   } as unknown as Container;
   const wire: WireCall[] = [];
   const bot = quietBot(wire);
@@ -103,6 +105,7 @@ test("callback load: inline_message_id из сырого ctx — чужой та
   const container = {
     botUsername: "nowymbot",
     inlineOwners: { get: () => 999, set: () => undefined },
+    getUserSettings: async () => ({}),
   } as unknown as Container;
   const bot = quietBot();
   registerInline(bot, container);

@@ -1,5 +1,6 @@
 import { format } from "yaebal";
 import { getLogger } from "../../../infra/logging.ts";
+import { richCardOn } from "../../../storage/settings.ts";
 import type { CachedTrack } from "../../../storage/types.ts";
 import { type YandexClient, YandexUnavailableError } from "../../../yandex/client.ts";
 import { normalizeCoverUrl } from "../../../yandex/media.ts";
@@ -204,7 +205,7 @@ export async function sendTrackToChat(args: {
     const settings = await container.getUserSettings(userId);
     const quality = settings.track_quality as AudioQuality;
 
-    if (args.card && args.user && trackObj && settings.rich_messages) {
+    if (args.card && args.user && trackObj && richCardOn(settings)) {
       await sendRichCardTrackToChat({
         bot,
         chatId,
