@@ -3,6 +3,7 @@ import { getLogger } from "../../../infra/logging.ts";
 import { parseSearchQuery } from "../../../infra/parsers.ts";
 import type { InlineResult, SearchService } from "../../../services/search.ts";
 import { getSettings } from "../../../settings.ts";
+import { richCardOn } from "../../../storage/settings.ts";
 import { YandexUnavailableError } from "../../../yandex/client.ts";
 import type { YaTrack } from "../../../yandex/types.ts";
 import type { Container } from "../../container.ts";
@@ -298,7 +299,7 @@ export function injectTrackLinkCards(
   }
 }
 
-/** поиск по названию при включённом rich_messages: перед аудио каждого трека — «карточка + трек».
+/** поиск по названию при включённой настройке «карточка + трек»: перед аудио каждого трека — «карточка + трек».
  * Плейсхолдер лёгкий (без сети, трек уже в кэше trackService); позиции воспроизведения у
  * найденного трека нет, поэтому карточка без линии прогресса. Мутирует `results`. */
 export function injectRichSearchCards(
@@ -369,7 +370,7 @@ export async function onInlineQuery(
   const settings = await container.getUserSettings(userId);
   const layout = settings.track_layout;
   const cardLayout = settings.card_layout;
-  const pageSize = Math.min(getSettings().MAX_SEARCH_RESULTS, settings.rich_messages ? 25 : 47);
+  const pageSize = Math.min(getSettings().MAX_SEARCH_RESULTS, richCardOn(settings) ? 25 : 47);
 
   const effect = parseEffect(text);
   const isRecent = RECENT_RE.test(text);
@@ -435,7 +436,7 @@ export async function onInlineQuery(
           layout,
           sendMode,
           cardLayout,
-          richMessages: settings.rich_messages,
+          richMessages: richCardOn(settings),
           pageSize,
           timeout,
         },
@@ -494,14 +495,14 @@ export async function onInlineQuery(
       container,
       trackService,
       user,
-      { text, richMessages: settings.rich_messages, cardLayout },
+      { text, richMessages: richCardOn(settings), cardLayout },
       results,
     );
     injectRichSearchCards(
       container,
       trackService,
       user,
-      { richMessages: settings.rich_messages, isPagedSearch },
+      { richMessages: richCardOn(settings), isPagedSearch },
       results,
     );
 

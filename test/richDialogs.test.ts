@@ -1,4 +1,4 @@
-/** Настройка rich messages (тумблер в разделе «карточка»): тексты, маппинг on/off, сохранение (без сети/БД). */
+/** Настройки rich (тумблеры в разделе «✨ оформление»): тексты, маппинг on/off, сохранение (без сети/БД). */
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { Bot } from "gramio";
@@ -10,8 +10,10 @@ import {
   richLabel,
   richSave,
   richToggleOnClick,
+  richUiToggleOnClick,
   settingsMainText,
 } from "../src/bot/dialogs.ts";
+import { lookRootText } from "../src/bot/texts.ts";
 import type { UserSettings } from "../src/storage/settings.ts";
 
 const base = {
@@ -27,6 +29,7 @@ const base = {
 
 function fakeContainer() {
   const calls: Array<[number, boolean]> = [];
+  const uiCalls: Array<[number, boolean]> = [];
   const invalidated: number[] = [];
   const container = {
     settingsDb: {
@@ -34,10 +37,14 @@ function fakeContainer() {
         calls.push([u, v]);
         return v;
       },
+      setRichUi: async (u: number, v: boolean) => {
+        uiCalls.push([u, v]);
+        return v;
+      },
     },
     invalidateUserSettings: (u: number) => invalidated.push(u),
   } as unknown as Container;
-  return { container, calls, invalidated };
+  return { container, calls, uiCalls, invalidated };
 }
 
 test("richLabel / richCurrent: on/off <-> boolean, default off", () => {
@@ -62,7 +69,7 @@ test("radioOnClick: сохраняет, инвалидирует кэш юзер
   const order: string[] = [];
   const ctx = {
     from: { id: 42 },
-    answerCallbackQuery: async () => order.push("answer"),
+    answer: async () => order.push("answer"),
     show: async () => order.push("show"),
   };
   await radioOnClick(container, richLabel, (u, v) => richSave(container, u, v))(ctx as never, "on");
@@ -71,50 +78,91 @@ test("radioOnClick: сохраняет, инвалидирует кэш юзер
   assert.equal(order.at(-1), "show");
 });
 
-test("тексты: главная строка настроек показывает карточка+трек", () => {
-  const on = settingsMainText({ ...base, rich_messages: true }).toString();
-  const off = settingsMainText(base).toString();
+test("тексты: главная настроек показывает rich-оформление и карточка+трек с учётом общего выключателя", () => {
+  const on = settingsMainText({ ...base, rich_messages: true }).text;
+  assert.match(on, /rich-оформление: вкл/);
   assert.match(on, /карточка \+ трек: вкл/);
+  const off = settingsMainText(base).text;
+  assert.match(off, /rich-оформление: вкл/, "rich-оформление по умолчанию включено");
   assert.match(off, /карточка \+ трек: выкл/);
+  const uiOff = settingsMainText({ ...base, rich_messages: true, rich_ui: false }).text;
+  assert.match(uiOff, /rich-оформление: выкл/);
+  assert.match(uiOff, /карточка \+ трек: выкл/, "при выключенном оформлении карточка+трек тоже не работает");
+  assert.match(lookRootText({ ...base, rich_messages: true }).text, /rich-оформление: вкл\s+карточка \+ трек: вкл/);
 });
 
-type Btn = {
-  id: string;
-  text: { renderText(rc: unknown): Promise<unknown> };
-  processCallback(id: string, payload: unknown, mgr: unknown): Promise<boolean>;
-};
-const buttonsOf = (keyboard: unknown): Btn[] => {
-  const out: Btn[] = [];
-  const walk = (o: unknown): void => {
-    if (!o || typeof o !== "object") return;
-    const w = o as { children?: unknown[]; processCallback?: unknown; text?: unknown };
-    if (Array.isArray(w.children)) w.children.forEach(walk);
-    else if (typeof w.processCallback === "function" && w.text) out.push(o as Btn);
-  };
-  walk(keyboard);
-  return out;
-};
-const labelsOf = (btns: Btn[], data: unknown) =>
-  Promise.all(btns.map(async (b) => String(await b.text.renderText({ data }))));
-
-test("настройки: два раздела, «карточка+трек» живёт внутри «карточка», окна s_rich нет", async () => {
+/** окно диалога: рендер клавиатуры с данными окна (настройки юзера). */
+async function rowsOf(windowId: string, s: UserSettings) {
   const dialog = buildMenuDialog({} as Bot, {} as Container);
-  const top = await labelsOf(buttonsOf(dialog.getWindow("settings").keyboard), { s: base });
-  assert.ok(top.some((t) => t.includes("трек")) && top.some((t) => t.includes("карточка")), top.join("|"));
-  assert.ok(!top.some((t) => t.includes("карточка + трек")), "в корне настроек пункта карточка+трек нет");
-  assert.ok(dialog.getWindow("s_track") && dialog.getWindow("s_card"));
-  assert.throws(() => dialog.getWindow("s_rich"));
-  const track = await labelsOf(buttonsOf(dialog.getWindow("s_track").keyboard), { s: base });
-  assert.ok(["качество", "подпись и кнопки", "способ отправки"].every((l) => track.some((t) => t.includes(l))));
-  const card = await labelsOf(buttonsOf(dialog.getWindow("s_card").keyboard), { s: base });
+  const rc = { data: { s, userId: 1 }, manager: {} } as never;
+  return dialog.getWindow(windowId).keyboard!.renderKeyboard(rc);
+}
+
+/** лейблы кнопок окна. */
+async function labelsOf(windowId: string, s: UserSettings): Promise<string[]> {
+  return (await rowsOf(windowId, s)).flat().map((b) => b.text);
+}
+
+test("настройки: три раздела, оба rich-тумблера живут в «✨ оформление», в «карточке» их нет", async () => {
+  const top = await labelsOf("settings", base);
   assert.ok(
-    card.some((t) => t.includes("карточка + трек: выкл")),
+    ["трек", "карточка", "оформление"].every((l) => top.some((t) => t.includes(l))),
+    top.join("|"),
+  );
+  assert.ok(!top.some((t) => t.includes("карточка + трек")), "в корне настроек пункта карточка+трек нет");
+  const dialog = buildMenuDialog({} as Bot, {} as Container);
+  assert.ok(dialog.getWindow("s_track") && dialog.getWindow("s_card") && dialog.getWindow("s_look"));
+  assert.throws(() => dialog.getWindow("s_rich"));
+  const track = await labelsOf("s_track", base);
+  assert.ok(["качество", "подпись и кнопки", "способ отправки"].every((l) => track.some((t) => t.includes(l))));
+  const card = await labelsOf("s_card", base);
+  assert.ok(
+    ["поля", "прогресс", "соотношение", "подпись и кнопки"].every((l) => card.some((t) => t.includes(l))),
     card.join("|"),
   );
-  const cardOn = await labelsOf(buttonsOf(dialog.getWindow("s_card").keyboard), {
-    s: { ...base, rich_messages: true },
-  });
-  assert.ok(cardOn.some((t) => t.includes("карточка + трек: вкл")));
+  assert.ok(!card.some((t) => t.includes("карточка + трек")), "из «карточки» тумблер переехал в «оформление»");
+  const look = await labelsOf("s_look", base);
+  assert.ok(look.some((t) => t.includes("rich-оформление: вкл")), look.join("|"));
+  assert.ok(look.some((t) => t.includes("карточка + трек: выкл")), look.join("|"));
+  assert.ok(look.at(-1)!.includes("назад"));
+  const lookOn = await labelsOf("s_look", { ...base, rich_messages: true });
+  assert.ok(lookOn.some((t) => t.includes("карточка + трек: вкл")));
+  // при выключенном rich-оформлении остаётся только общий тумблер (иначе нечем вернуть обратно)
+  const lookOff = await labelsOf("s_look", { ...base, rich_messages: true, rich_ui: false });
+  assert.ok(lookOff.some((t) => t.includes("rich-оформление: выкл")), lookOff.join("|"));
+  assert.ok(!lookOff.some((t) => t.includes("карточка + трек")), lookOff.join("|"));
+});
+
+test("радио-окно: варианты по два в ряд, текущее « ✓» подсвечено, последняя — «назад»", async () => {
+  const kb = await rowsOf("s_quality", base);
+  assert.deepEqual(
+    kb.map((r) => r.length),
+    [2, 1, 1],
+  );
+  const labels = kb.flat().map((b) => b.text);
+  const marked = labels.filter((l) => l.endsWith(" ✓"));
+  assert.equal(marked.length, 1, labels.join("|"));
+  assert.ok(labels.at(-1)!.includes("назад"));
+  assert.ok(kb.flat().filter((b) => b.style === "success").length >= 1, "текущий пункт подсвечен");
+});
+
+test("тумблер rich-оформление: переключает значение, сбрасывает кэш, ре-рендер", async () => {
+  for (const [start, expected] of [
+    [true, false],
+    [false, true],
+  ] as const) {
+    const { container, uiCalls, invalidated } = fakeContainer();
+    (container as unknown as { getUserSettings: unknown }).getUserSettings = async () => ({
+      ...base,
+      rich_ui: start,
+    });
+    let shown = 0;
+    const ctx = { from: { id: 9 }, answer: async () => {}, show: async () => void shown++ };
+    await richUiToggleOnClick(container)(ctx as never);
+    assert.deepEqual(uiCalls, [[9, expected]]);
+    assert.deepEqual(invalidated, [9]);
+    assert.equal(shown, 1);
+  }
 });
 
 test("тумблер карточка+трек: переключает значение, сбрасывает кэш, ре-рендер", async () => {
@@ -128,7 +176,7 @@ test("тумблер карточка+трек: переключает знач�
       rich_messages: start,
     });
     let shown = 0;
-    const ctx = { from: { id: 9 }, answerCallbackQuery: async () => {}, show: async () => void shown++ };
+    const ctx = { from: { id: 9 }, answer: async () => {}, show: async () => void shown++ };
     await richToggleOnClick(container)(ctx as never);
     assert.deepEqual(calls, [[9, expected]]);
     assert.deepEqual(invalidated, [9]);

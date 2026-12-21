@@ -15,7 +15,7 @@
  *    ошибка — ERROR_RETRY / CB_FAILED, деградация — degradedNote. */
 import { blockquote, bold, code, type FormattableString, format, italic, link } from "gramio";
 import { botMention, pluralTracks, waitSeconds } from "../infra/text.ts";
-import { CARD_TOGGLES, type UserSettings } from "../storage/settings.ts";
+import { CARD_TOGGLES, richCardOn, richUiEnabled, type UserSettings } from "../storage/settings.ts";
 
 // ───────────────────────── меню команд (setMyCommands) ─────────────────────────
 
@@ -347,7 +347,10 @@ ${bold("🖼 карточка")}
 соотношение: ${bold(cardAspectLabel(s.card_aspect))}
 подпись и кнопки: ${bold(cardLayoutLabel(s.card_layout))}
 поля: ${italic(toggleSummary(s.card_toggles))}
-карточка + трек: ${bold(onOffLabel(s.rich_messages))}`;
+
+${bold("✨ оформление")}
+rich-оформление: ${bold(onOffLabel(richUiEnabled(s)))}
+карточка + трек: ${bold(onOffLabel(richCardOn(s)))}`;
 
 export const trackRootText = (s: UserSettings): FormattableString => format`${bold("🎧 трек")}
 
@@ -380,10 +383,18 @@ export const cardRootText = (s: UserSettings): FormattableString => format`${bol
 поля: ${italic(toggleSummary(s.card_toggles))}
 прогресс: ${bold(cardProgressLabel(s.card_progress))}
 соотношение: ${bold(cardAspectLabel(s.card_aspect))}
-подпись и кнопки: ${bold(cardLayoutLabel(s.card_layout))}
+подпись и кнопки: ${bold(cardLayoutLabel(s.card_layout))}`;
 
-${bold("карточка + трек")}: ${bold(onOffLabel(s.rich_messages))}
-${italic("в поиске появится вариант «карточка + трек». в личке пришлю их вместе, а если не выйдет — отдельно")}`;
+/** «✨ оформление»: общий выключатель rich-оформления и «карточка + трек». */
+export const lookRootText = (s: UserSettings): FormattableString => format`${bold("✨ оформление")}
+
+${bold("rich-оформление")}: ${bold(onOffLabel(richUiEnabled(s)))}
+${bold("карточка + трек")}: ${bold(onOffLabel(richCardOn(s)))}
+
+${italic(
+  "rich-оформление — меню, статусы и кнопки новым видом сообщений. выключи, если твой клиент их не умеет: всё останется на месте, только по-старому",
+)}
+${italic("карточка + трек — в поиске появится вариант «карточка + трек». в личке пришлю их вместе, а если не выйдет — отдельно")}`;
 
 export const cardAspectPickText = (): FormattableString => format`${bold("соотношение сторон")}
 
@@ -407,6 +418,7 @@ ${bold("полоска")} — прямая`;
 
 export const savedToast = (label: string): string => `ок: ${label}`;
 export const richToggleText = (label: string): string => `карточка + трек: ${label}`;
+export const richUiToggleText = (label: string): string => `rich-оформление: ${label}`;
 export const fieldToggleText = (field: string, on: boolean): string => `${field}: ${onOffLabel(on)}`;
 export const fieldToggleToast = fieldToggleText;
 
@@ -421,6 +433,7 @@ export const MENU_BTN = {
   login: "войти",
   home: "в меню",
   track: "трек",
+  look: "оформление",
   quality: "качество",
   layout: "подпись и кнопки",
   sendMode: "способ отправки",

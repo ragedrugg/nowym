@@ -2,6 +2,7 @@ import { type DialogManager, StartMode } from "@gramio/dialogs";
 import type { Bot } from "gramio";
 import { format, MediaUpload } from "gramio";
 import { getLogger } from "../../infra/logging.ts";
+import { richCardOn } from "../../storage/settings.ts";
 import { normalizeCoverUrl } from "../../yandex/media.ts";
 import { buildCardMeta, formatTrackBasics } from "../../yandex/metadata.ts";
 import type { CurrentTrack } from "../../yandex/ynison.ts";
@@ -10,7 +11,13 @@ import { buildCardImage, mintCardFileId } from "../cardBuilder.ts";
 import type { Container } from "../container.ts";
 import { startLogin } from "../dialogs.ts";
 import { nowPlayingMarkup } from "../markup.ts";
-import { errText, isApiError, makeRichSend } from "../richMessage.ts";
+import {
+  errText,
+  isApiError,
+  makeRichSend,
+  richNowPlayingButtons,
+  withRichButtons,
+} from "../richMessage.ts";
 import { say } from "../safeApi.ts";
 import {
   ALREADY_SENDING,
@@ -140,7 +147,7 @@ async function renderNowPlayingLocked(
     const settings = await container.getUserSettings(user.id);
 
     // нечисловой id (подкасты/аудиокниги) rich не умеет — обычная карточка
-    if (settings.rich_messages && /^\d+$/.test(String(track.id))) {
+    if (richCardOn(settings) && /^\d+$/.test(String(track.id))) {
       // карточка+трек одним сообщением; лимит и токен уже проверены выше, позиция заморожена сейчас
       await sendTrackToChat({
         bot,
@@ -179,16 +186,15 @@ async function renderNowPlayingLocked(
     });
 
     const markup = nowPlayingMarkup(track.id!, container.botUsername);
-    const card = settings.rich_messages
+    const card = richCardOn(settings)
       ? await mintCardFileId(bot, container.channelId, image, `np:${track.id}`).catch(() => null)
       : null;
     if (card) {
       try {
-        await makeRichSend(
-          bot,
-          { kind: "chat", chatId },
-          markup,
-        )({ blocks: [{ type: "photo", photo: { type: "photo", media: card.fileId } }] });
+        // кнопки — блоком внутри rich_message; обычная клавиатура — только если API отказал
+        await makeRichSend(bot, { kind: "chat", chatId })(
+          withRichButtons({ blocks: [{ type: "photo", photo: { type: "photo", media: card.fileId } }] }, richNowPlayingButtons(track.id!, container.botUsername)),
+        );
       } catch (e) {
         if (!isApiError(e) || ![400, 404].includes(Number((e as { code?: number }).code))) throw e;
         await bot.api.sendPhoto({ chat_id: chatId, photo: card.fileId, reply_markup: markup });

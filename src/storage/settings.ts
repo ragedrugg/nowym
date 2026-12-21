@@ -24,6 +24,9 @@ const DEFAULT_CARD_PROGRESS = "wavy";
 // «карточка+трек» одним сообщением (rich messages); по умолчанию выкл.
 export const DEFAULT_RICH_MESSAGES = false;
 
+// rich-оформление всего (меню, статусы, кнопки блоком buttons) — по умолчанию вкл.
+export const DEFAULT_RICH_UI = true;
+
 export const CARD_ASPECTS = new Set(["16:9", "9:16"]);
 const DEFAULT_CARD_ASPECT = "16:9";
 
@@ -50,7 +53,14 @@ export interface UserSettings {
   card_toggles: Record<CardToggleName, boolean>;
   card_aspect: string;
   rich_messages: boolean;
+  rich_ui: boolean;
 }
+
+/** rich-оформление включено, если его явно не выключили (старые строки/фейки без поля — вкл). */
+export const richUiEnabled = (s: { rich_ui?: unknown } | null | undefined): boolean => s?.rich_ui !== false;
+
+/** «карточка + трек» одним rich-сообщением — только когда rich-оформление не выключено. */
+export const richCardOn = (s: UserSettings): boolean => s.rich_messages && richUiEnabled(s);
 
 export function norm(v: string | null | undefined, valid: Set<string>, def: string): string {
   return v !== null && v !== undefined && valid.has(v) ? v : def;
@@ -108,11 +118,14 @@ export class SettingsDb {
     await usersPool.query(
       "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS rich_messages BOOLEAN NOT NULL DEFAULT FALSE",
     );
+    await usersPool.query(
+      "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS rich_ui BOOLEAN NOT NULL DEFAULT TRUE",
+    );
   }
 
   async get(userId: number): Promise<UserSettings> {
     const cols =
-      "track_layout, track_send_mode, track_quality, card_style, card_layout, card_progress, card_aspect, rich_messages, " +
+      "track_layout, track_send_mode, track_quality, card_style, card_layout, card_progress, card_aspect, rich_messages, rich_ui, " +
       toggleColumns().join(", ");
     const res = await usersPool.query<Record<string, unknown>>(`SELECT ${cols} FROM user_settings WHERE user_id = $1`, [
       userId,
@@ -129,6 +142,7 @@ export class SettingsDb {
         card_toggles: { ...CARD_DEFAULT_TOGGLE },
         card_aspect: DEFAULT_CARD_ASPECT,
         rich_messages: DEFAULT_RICH_MESSAGES,
+        rich_ui: DEFAULT_RICH_UI,
       };
     }
     const toggles = {} as Record<CardToggleName, boolean>;
@@ -143,6 +157,7 @@ export class SettingsDb {
       card_toggles: toggles,
       card_aspect: norm(row.card_aspect as string, CARD_ASPECTS, DEFAULT_CARD_ASPECT),
       rich_messages: Boolean(row.rich_messages),
+      rich_ui: richUiEnabled(row),
     };
   }
 
@@ -200,6 +215,13 @@ export class SettingsDb {
     // имя колонки — литерал; значение строго === true, мусор = выкл.
     const v = value === true;
     await this.setColumn(userId, "rich_messages", v);
+    return v;
+  }
+
+  /** общий выключатель rich-оформления; значение строго === false = выкл. */
+  async setRichUi(userId: number, value: boolean): Promise<boolean> {
+    const v = value !== false;
+    await this.setColumn(userId, "rich_ui", v);
     return v;
   }
 

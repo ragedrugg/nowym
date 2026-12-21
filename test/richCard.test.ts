@@ -199,7 +199,7 @@ test("inlineRichSenders — fallback: карточка → photo; только �
 
 // --- resolveRichCard ---
 
-test("resolveRichCard — успех: editMessageText с photo+audio блоками и reply_markup, затем delete канала", async () => {
+test("resolveRichCard — успех: editMessageText с photo+audio блоками и кнопками, затем delete канала", async () => {
   const { container, renders } = mkContainer();
   const { bot, calls } = mkBot();
   const r = buildRichNowPlayingResult(container, mkTrack(777), { progress_ms: 5000 }, { id: 1 }) as { id: string };
@@ -211,9 +211,11 @@ test("resolveRichCard — успех: editMessageText с photo+audio блока�
   const blocks = (edit.params.rich_message as { blocks: { type: string }[] }).blocks;
   assert.deepEqual(
     blocks.map((b) => b.type),
-    ["photo", "audio"],
+    // кнопки — блоком внутри rich_message, без reply_markup
+    ["photo", "audio", "buttons"],
   );
-  assert.ok(edit.params.reply_markup);
+  assert.ok(!("reply_markup" in edit.params));
+  assert.ok(JSON.stringify(blocks.at(-1)).includes("like:t:777"));
   assert.equal(edit.params.inline_message_id, "IM");
   assert.equal(
     calls.some((c) => c.method === "editMessageMedia"),

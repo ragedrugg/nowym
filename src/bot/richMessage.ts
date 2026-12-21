@@ -4,6 +4,8 @@
  * трека получаем через инжектируемые колбэки, отправку делаем через переданный bot.api.
  * В rich_message кладём ТОЛЬКО file_id (gramio не умеет multipart для rich_message,
  * а Bot API запрещает аплоад при правке inline-сообщения).
+ * Кнопки — нативным блоком `buttons` внутри rich_message (не inline-клавиатурой);
+ * фолбэк шлёт обычный API с reply_markup — его в rich-кнопки превращает richUi.
  * Сбой с ответом API => один warning `[rich]` и результат "fallback": вызывающий код
  * отдаёт карточку и трек по отдельности из уже полученных file_id (без повторного
  * рендера/скачивания). Наружу ничего не бросается. */
@@ -12,11 +14,13 @@ import {
   type FormattableString,
   type InlineKeyboard,
   TelegramError,
+  type TelegramInputRichBlock,
   type TelegramInputRichMessage,
 } from "gramio";
 import { floodRetry } from "../infra/floodRetry.ts";
 import { getLogger } from "../infra/logging.ts";
-import { nowPlayingMarkup, trackMarkup } from "./markup.ts";
+import { nowPlayingLinks, openTrackLink } from "./markup.ts";
+import { type RichMessageButton } from "./richUi.ts";
 import { DEGRADED_NOTE } from "./texts.ts";
 
 const log = getLogger("bot.rich");
@@ -84,8 +88,7 @@ const richText = (s: string): RichCaptionText => s as unknown as RichCaptionText
 export function buildRichCardTrack(cardFileId: string, audio: RichAudio): TelegramInputRichMessage {
   const performer = audio.performer.trim().slice(0, MAX_AUDIO_TEXT);
   const duration = audio.durationSec !== null && Number.isFinite(audio.durationSec) ? Math.round(audio.durationSec) : 0;
-  return {
-    blocks: [
+  const blocks: TelegramInputRichBlock[] = [
       { type: "photo", photo: { type: "photo", media: cardFileId } },
       {
         type: "audio",
@@ -98,13 +101,30 @@ export function buildRichCardTrack(cardFileId: string, audio: RichAudio): Telegr
         },
         ...(audio.degraded ? { caption: { text: richText(DEGRADED_NOTE) } } : {}),
       },
-    ],
-  } satisfies TelegramInputRichMessage;
+    ];
+  return { blocks } satisfies TelegramInputRichMessage;
 }
 
-/** клавиатура под rich-сообщением: ♥ + открыть; при track_layout=none — без неё. */
-export function richTrackMarkup(trackId: string, trackLayout: string): InlineKeyboard | undefined {
-  return trackLayout === "none" ? undefined : trackMarkup(trackId, true);
+/** Кнопки под треком: ♥ + «открыть»; при track_layout=none — без них. Тот же состав,
+ * что у trackMarkup(trackId, true). */
+export function richTrackButtons(trackId: string, trackLayout: string): RichMessageButton[] {
+  if (trackLayout === "none") return [];
+  const open = openTrackLink(trackId);
+  return [{ text: "♥", callback_data: `like:t:${trackId}` }, { text: open.label, url: open.url }];
+}
+
+/** Кнопки карточки «что играет» — те же ссылки, что у nowPlayingMarkup. */
+export function richNowPlayingButtons(trackId: string | number, botUsername: string | null): RichMessageButton[] {
+  return nowPlayingLinks(trackId, botUsername).map((l) => ({ text: l.label, url: l.url }));
+}
+
+/** rich_message + кнопки последним блоком (вместо reply_markup); старые кнопки заменяются.
+ * RichMessageButton — «проводной» тип из richUi (текст кнопки может быть строкой);
+ * единственный каст — блок buttons под неполный тип @gramio/types. */
+export function withRichButtons(rich: TelegramInputRichMessage, buttons: RichMessageButton[]): TelegramInputRichMessage {
+  const content = (rich.blocks ?? []).filter((b) => b.type !== "buttons");
+  if (!buttons.length) return content.length === (rich.blocks ?? []).length ? rich : { ...rich, blocks: content };
+  return { ...rich, blocks: [...content, { type: "buttons", buttons } as unknown as TelegramInputRichBlock] };
 }
 
 const NOT_MODIFIED = /message is not modified/i;
@@ -123,28 +143,25 @@ export function isApiError(e: unknown): boolean {
   return x?.name === "TelegramError" && typeof x.code === "number";
 }
 
-/** Отправка rich_message в цель; бросает при сбое, «not modified» = успех. */
+/** Отправка rich_message (уже с кнопками) в цель; бросает при сбое, «not modified» = успех. */
 export function makeRichSend(
   bot: Bot,
   target: RichTarget,
-  reply_markup?: InlineKeyboard,
 ): (rich: TelegramInputRichMessage) => Promise<void> {
   return async (rich_message) => {
     try {
       if (target.kind === "chat") {
-        await bot.api.sendRichMessage({ chat_id: target.chatId, rich_message, reply_markup });
+        await bot.api.sendRichMessage({ chat_id: target.chatId, rich_message });
       } else if (target.kind === "chatMessage") {
         await bot.api.editMessageText({
           chat_id: target.chatId,
           message_id: target.messageId,
           rich_message,
-          reply_markup,
         });
       } else {
         await bot.api.editMessageText({
           inline_message_id: target.inlineMessageId,
           rich_message,
-          reply_markup,
         });
       }
     } catch (e) {
@@ -224,13 +241,15 @@ export function chatRichSenders(
   fallback: (got: FallbackInput) => Promise<void>;
 } {
   return {
-    sendRich: makeRichSend(bot, { kind: "chat", chatId }, richTrackMarkup(o.trackId, o.trackLayout)),
+    sendRich: (rich) => makeRichSend(bot, { kind: "chat", chatId })(withRichButtons(rich, richTrackButtons(o.trackId, o.trackLayout))),
     fallback: async ({ cardFileId, audio }) => {
       if (cardFileId) {
+        // обычная клавиатура: richUi соберёт из неё блок buttons, если rich не отвергло API
+        const links = nowPlayingLinks(o.trackId, o.botUsername);
         await bot.api.sendPhoto({
           chat_id: chatId,
           photo: cardFileId,
-          reply_markup: nowPlayingMarkup(o.trackId, o.botUsername),
+          reply_markup: { inline_keyboard: links.map((l) => [{ text: l.label, url: l.url }]) },
         });
       }
       if (audio) {

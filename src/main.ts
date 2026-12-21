@@ -25,6 +25,7 @@ import { incCounter } from "./infra/metrics.ts";
 import { NowPlayingWatcher } from "./services/nowPlayingWatcher.ts";
 import { StaleRefresher } from "./services/stale.ts";
 import { getSettings } from "./settings.ts";
+import { richUiEnabled } from "./storage/settings.ts";
 import { cachePool, usersPool } from "./storage/pool.ts";
 
 const log = getLogger("main");
@@ -51,8 +52,9 @@ async function main(): Promise<void> {
   // BOT_API_BASE_URL задан → self-hosted Bot API server + long-polling; пусто → облако + webhook
   const localApi = Boolean(s.BOT_API_BASE_URL);
   const bot = localApi ? new Bot(s.API_TOKEN, { api: { baseURL: s.BOT_API_BASE_URL } }) : new Bot(s.API_TOKEN);
-  installRichUi(bot);
   const container = new Container();
+  // rich-оформление в личке — по настройке юзера (rich_ui); сбой чтения не должен уронить отправку
+  installRichUi(bot, { richForChat: async (userId) => richUiEnabled(await container.getUserSettings(userId)) });
   const webhookUrl = s.WEBHOOK_HOST.replace(/\/+$/, "") + s.WEBHOOK_PATH;
 
   // Резолвим ДО buildMenuDialog: тот зашивает icon-id кнопок при сборке, а

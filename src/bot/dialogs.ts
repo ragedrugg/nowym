@@ -2,7 +2,7 @@
  * help, login/logout). Движок владеет одним сообщением на стек: сам шлёт/редактит
  * и роутит codec-callback_data + ведёт stack-навигацию.
  *
- * Настройки — stateless `Select` (источник истины — Postgres `settingsDb`): getter
+ * Настройки — stateless-виджеты (источник истины — Postgres `settingsDb`): getter
  * читает текущее значение, onClick пишет в БД + `show()` (ре-рендер с пометкой ✓).
  * Иконки кнопок — кастом-эмодзи (iconFor) с фолбэком на монохромный глиф. */
 import {
@@ -13,6 +13,7 @@ import {
   Group,
   type Keyboard,
   type OnClick,
+  type RenderContext,
   Select,
   ShowMode,
   SwitchTo,
@@ -23,7 +24,7 @@ import type { Bot } from "gramio";
 import { format } from "gramio";
 import { getLogger } from "../infra/logging.ts";
 import type { DeviceAuthState } from "../services/auth.ts";
-import { CARD_ASPECTS, CARD_TOGGLES, type CardToggleName, type UserSettings } from "../storage/settings.ts";
+import { CARD_ASPECTS, CARD_TOGGLES, type CardToggleName, richUiEnabled, type UserSettings } from "../storage/settings.ts";
 import type { Container } from "./container.ts";
 import { renderNowPlaying, sendCurrentTrack } from "./handlers/common.ts";
 import { iconFor } from "./iconSet.ts";
@@ -55,11 +56,14 @@ import {
   loginFailed,
   loginFailureReason,
   loginOk,
+  lookRootText,
   MENU_BTN,
   NOT_LOGGED_IN,
+  onOffLabel,
   qualityPickText,
   richLabel,
   richToggleText,
+  richUiToggleText,
   savedToast,
   sendModePickText,
   settingsMainText,
@@ -75,11 +79,12 @@ import type { TgUser } from "./types.ts";
 
 const log = getLogger("bot.dialogs");
 
+/** тумблер «карточка+трек» (окно «оформление»). */
 const richCurrent = (s: UserSettings): string => (s.rich_messages ? "on" : "off");
 const richSave = async (c: Container, userId: number, v: string): Promise<string> =>
   (await c.settingsDb.setRichMessages(userId, v === "on")) ? "on" : "off";
 
-/** onClick stateless Select: сохранить в БД, сбросить кэш настроек юзера, ре-рендер. */
+/** onClick stateless-радио: сохранить в БД, сбросить кэш настроек юзера, ре-рендер. */
 const radioOnClick =
   (container: Container, label: (v: string) => string, save: (userId: number, v: string) => Promise<string>) =>
   async (ctx: ClickCtx, id: string): Promise<void> => {
@@ -89,18 +94,40 @@ const radioOnClick =
     await ctx.show();
   };
 
-/** тумблер «карточка+трек»: инвертирует текущее значение, сохраняет, ре-рендер. */
-const richToggleOnClick =
-  (container: Container): OnClick =>
+/** onClick тумблера: инвертирует текущее значение, сохраняет, сбрасывает кэш, ре-рендер. */
+const toggleOnClick =
+  (
+    container: Container,
+    current: (s: UserSettings) => boolean,
+    save: (userId: number, v: boolean) => Promise<boolean>,
+    text: (on: boolean) => string,
+  ): OnClick =>
   async (ctx) => {
     const s = await container.getUserSettings(ctx.from.id);
-    const applied = await richSave(container, ctx.from.id, richCurrent(s) === "on" ? "off" : "on");
+    const applied = await save(ctx.from.id, !current(s));
     container.invalidateUserSettings(ctx.from.id);
-    await safeAnswerCb(ctx, richToggleText(richLabel(applied)));
+    await safeAnswerCb(ctx, text(applied));
     await ctx.show();
   };
 
-export { radioOnClick, richCurrent, richLabel, richSave, richToggleOnClick, settingsMainText };
+const richToggleOnClick = (container: Container): OnClick =>
+  toggleOnClick(
+    container,
+    (s) => s.rich_messages,
+    (u, v) => container.settingsDb.setRichMessages(u, v),
+    (on) => richToggleText(richLabel(on ? "on" : "off")),
+  );
+
+/** тумблер общего rich-оформления (меню, статусы, кнопки); по умолчанию вкл. */
+const richUiToggleOnClick = (container: Container): OnClick =>
+  toggleOnClick(
+    container,
+    richUiEnabled,
+    (u, v) => container.settingsDb.setRichUi(u, v),
+    (on) => richUiToggleText(onOffLabel(on)),
+  );
+
+export { radioOnClick, richCurrent, richLabel, richSave, richToggleOnClick, richUiToggleOnClick, settingsMainText };
 
 type BtnStyle = "danger" | "primary" | "success";
 
@@ -118,6 +145,28 @@ function chrome(
     : { text: `${glyph} ${label}` };
   if (style) out.style = style;
   return out;
+}
+
+/** кнопка с текстом из данных окна и тем же фолбэком иконки, что chrome()
+ * (emoji === null — без иконки и глифа: чистый текст). */
+function dynamicBtn(
+  emoji: string | null,
+  glyph: string,
+  text: (rc: RenderContext) => string,
+  id: string,
+  onClick: OnClick,
+  style?: (rc: RenderContext) => BtnStyle | undefined,
+  when?: (rc: RenderContext) => boolean,
+): Keyboard {
+  const iconId = emoji ? iconFor(emoji) : undefined;
+  return Button({
+    text: (_data, rc) => (iconId || !emoji ? text(rc) : `${glyph} ${text(rc)}`),
+    ...(iconId ? { icon: iconId } : {}),
+    ...(style ? { style } : {}),
+    ...(when ? { when } : {}),
+    id,
+    onClick,
+  });
 }
 
 function actBtn(emoji: string, glyph: string, label: string, id: string, onClick: OnClick, style?: BtnStyle): Keyboard {
@@ -265,27 +314,41 @@ export function buildMenuDialog(bot: Bot, container: Container): Dialog {
     await ctx.dialog.switchTo("main");
   };
 
-  // карточка+трек — один тумблер прямо в разделе «карточка», без отдельного окна
+  // тумблеры окна «оформление»: rich-оформление (общий) и «карточка+трек»
+  const onRichUiToggle: OnClick = richUiToggleOnClick(container);
   const onRichToggle: OnClick = richToggleOnClick(container);
 
-  // stateless Select — источник истины settingsDb (Postgres), не локальный state
-  const radioSelect = (opts: {
-    id: string;
-    values: readonly string[];
-    label: (v: string) => string;
-    current: (s: UserSettings) => string;
-    save: (userId: number, v: string) => Promise<string>;
-  }): Keyboard =>
-    Select<string>({
-      id: opts.id,
-      items: () => opts.values as string[],
-      itemId: (v) => v,
-      // selected → движок сам метит текущий пункт ✓; data — слитый render-бэг
-      selected: (data) => opts.current((data as SettingsData).s),
-      text: (st) => opts.label(st.item),
-      onClick: radioOnClick(container, opts.label, opts.save),
-    });
+  // stateless-радио — источник истины settingsDb (Postgres), не локальный state;
+  // текущий пункт помечен « ✓» и подсвечен
+  const radio =
+    (opts: {
+      id: string;
+      values: readonly string[];
+      label: (v: string) => string;
+      current: (s: UserSettings) => string;
+      save: (userId: number, v: string) => Promise<string>;
+    }): Keyboard[] => {
+      const onClick = radioOnClick(container, opts.label, opts.save);
+      return opts.values.map((v) =>
+        dynamicBtn(
+          null,
+          "",
+          (rc) => {
+            const l = opts.label(v);
+            return opts.current(cur(rc)) === v ? `${l} ✓` : l;
+          },
+          `${opts.id}:${v}`,
+          (ctx) => onClick(ctx, v),
+          (rc) => (opts.current(cur(rc)) === v ? "success" : undefined),
+        ),
+      );
+    };
 
+  /** радио-клавиатура окна: варианты по два в ряд + «назад». */
+  const radioKeyboard = (backTo: string, opts: Parameters<typeof radio>[0]): Keyboard =>
+    Group([Group(radio(opts), { width: 2 }), navBtn("⬅️", "←", MENU_BTN.back, backTo)]);
+
+  // stateless Select — источник истины settingsDb (Postgres), не локальный state
   const fieldsSelect = (): Keyboard =>
     Select<string>({
       id: "card_fields",
@@ -360,13 +423,16 @@ export function buildMenuDialog(bot: Bot, container: Container): Dialog {
     return { s: await container.getUserSettings(userId), userId };
   };
 
+  // корень настроек: три раздела; вариант — по два в ряд
   const settings = new Window<SettingsData>({
     state: "settings",
     getter: settingsGetter,
     text: (d) => settingsMainText(d.s),
     keyboard: Group([
       Group([navBtn("🎧", "♪", MENU_BTN.track, "s_track"), navBtn("🖼", "◫", MENU_BTN.card, "s_card")], { width: 2 }),
-      navBtn("🏠", "⌂", MENU_BTN.home, "main", "primary"),
+      Group([navBtn("✨", "✦", MENU_BTN.look, "s_look"), navBtn("🏠", "⌂", MENU_BTN.home, "main", "primary")], {
+        width: 2,
+      }),
     ]),
   });
 
@@ -374,75 +440,58 @@ export function buildMenuDialog(bot: Bot, container: Container): Dialog {
     state: "s_track",
     getter: settingsGetter,
     text: (d) => trackRootText(d.s),
-    keyboard: Group(
-      [
-        navBtn("🎛", "☰", MENU_BTN.quality, "s_quality"),
-        navBtn("🗂", "✉", MENU_BTN.layout, "s_layout"),
-        navBtn("📤", "↥", MENU_BTN.sendMode, "s_sendmode"),
-        back("settings"),
-      ],
-      { width: 1 },
-    ),
+    keyboard: Group([
+      Group(
+        [
+          navBtn("🎛", "☰", MENU_BTN.quality, "s_quality"),
+          navBtn("🗂", "✉", MENU_BTN.layout, "s_layout"),
+          navBtn("📤", "↥", MENU_BTN.sendMode, "s_sendmode"),
+        ],
+        { width: 2 },
+      ),
+      back("settings"),
+    ]),
   });
 
   const sLayout = new Window<SettingsData>({
     state: "s_layout",
     getter: settingsGetter,
     text: () => layoutPickText(),
-    keyboard: Group(
-      [
-        radioSelect({
-          id: "track_layout",
-          values: ["button", "text", "both", "none"],
-          label: trackLayoutLabel,
-          current: (s) => s.track_layout,
-          save: (u, v) => container.settingsDb.setTrackLayout(u, v),
-        }),
-        back("s_track"),
-      ],
-      { width: 1 },
-    ),
+    keyboard: radioKeyboard("s_track", {
+      id: "track_layout",
+      values: ["button", "text", "both", "none"],
+      label: trackLayoutLabel,
+      current: (s) => s.track_layout,
+      save: (u, v) => container.settingsDb.setTrackLayout(u, v),
+    }),
   });
 
   const sSendMode = new Window<SettingsData>({
     state: "s_sendmode",
     getter: settingsGetter,
     text: () => sendModePickText(),
-    keyboard: Group(
-      [
-        radioSelect({
-          id: "track_send_mode",
-          values: ["stub", "text_media"],
-          label: trackSendModeLabel,
-          current: (s) => s.track_send_mode,
-          save: (u, v) => container.settingsDb.setTrackSendMode(u, v),
-        }),
-        back("s_track"),
-      ],
-      { width: 1 },
-    ),
+    keyboard: radioKeyboard("s_track", {
+      id: "track_send_mode",
+      values: ["stub", "text_media"],
+      label: trackSendModeLabel,
+      current: (s) => s.track_send_mode,
+      save: (u, v) => container.settingsDb.setTrackSendMode(u, v),
+    }),
   });
 
   const sQuality = new Window<SettingsData>({
     state: "s_quality",
     getter: settingsGetter,
     text: () => qualityPickText(),
-    keyboard: Group(
-      [
-        radioSelect({
-          id: "track_quality",
-          values: ["best", "economy", "lossless"],
-          label: trackQualityLabel,
-          current: (s) => s.track_quality,
-          save: (u, v) => container.settingsDb.setTrackQuality(u, v),
-        }),
-        back("s_track"),
-      ],
-      { width: 1 },
-    ),
+    keyboard: radioKeyboard("s_track", {
+      id: "track_quality",
+      values: ["best", "economy", "lossless"],
+      label: trackQualityLabel,
+      current: (s) => s.track_quality,
+      save: (u, v) => container.settingsDb.setTrackQuality(u, v),
+    }),
   });
 
-  const richIcon = iconFor("📨"); // 🧩 уже у «подпись и кнопки»
   const sCard = new Window<SettingsData>({
     state: "s_card",
     getter: settingsGetter,
@@ -460,15 +509,6 @@ export function buildMenuDialog(bot: Bot, container: Container): Dialog {
           width: 2,
         },
       ),
-      Button({
-        text: (d) => {
-          const label = richToggleText(richLabel(richCurrent(cur({ data: d }))));
-          return richIcon ? label : `◧ ${label}`;
-        },
-        ...(richIcon ? { icon: richIcon } : {}),
-        id: "rich_toggle",
-        onClick: onRichToggle,
-      }),
       back("settings"),
     ]),
   });
@@ -477,19 +517,46 @@ export function buildMenuDialog(bot: Bot, container: Container): Dialog {
     state: "s_card_layout",
     getter: settingsGetter,
     text: () => cardLayoutPickText(),
-    keyboard: Group(
-      [
-        radioSelect({
-          id: "card_layout",
-          values: ["button", "text", "both", "none"],
-          label: cardLayoutLabel,
-          current: (s) => s.card_layout,
-          save: (u, v) => container.settingsDb.setCardLayout(u, v),
-        }),
-        back("s_card"),
-      ],
-      { width: 1 },
-    ),
+    keyboard: radioKeyboard("s_card", {
+      id: "card_layout",
+      values: ["button", "text", "both", "none"],
+      label: cardLayoutLabel,
+      current: (s) => s.card_layout,
+      save: (u, v) => container.settingsDb.setCardLayout(u, v),
+    }),
+  });
+
+  // «✨ оформление»: общий тумблер rich-оформления + «карточка + трек»
+  // (второй виден только пока rich включён — иначе ему нечем рисоваться)
+  const sLook = new Window<SettingsData>({
+    state: "s_look",
+    getter: settingsGetter,
+    text: (d) => lookRootText(d.s),
+    keyboard: Group([
+      Group(
+        [
+          dynamicBtn(
+            "✨",
+            "✦",
+            (rc) => richUiToggleText(onOffLabel(richUiEnabled(cur(rc)))),
+            "rich_ui_toggle",
+            onRichUiToggle,
+            (rc) => (richUiEnabled(cur(rc)) ? "success" : undefined),
+          ),
+          dynamicBtn(
+            "📨",
+            "◧",
+            (rc) => richToggleText(richLabel(richCurrent(cur(rc)))),
+            "rich_toggle",
+            onRichToggle,
+            (rc) => (cur(rc).rich_messages ? "success" : undefined),
+            (rc) => richUiEnabled(cur(rc)),
+          ),
+        ],
+        { width: 2 },
+      ),
+      back("settings"),
+    ]),
   });
 
   const sCardFields = new Window<SettingsData>({
@@ -503,38 +570,26 @@ export function buildMenuDialog(bot: Bot, container: Container): Dialog {
     state: "s_card_progress",
     getter: settingsGetter,
     text: () => cardProgressText(),
-    keyboard: Group(
-      [
-        radioSelect({
-          id: "card_progress",
-          values: ["wavy", "bar"],
-          label: cardProgressLabel,
-          current: (s) => s.card_progress,
-          save: (u, v) => container.settingsDb.setCardProgress(u, v),
-        }),
-        back("s_card"),
-      ],
-      { width: 1 },
-    ),
+    keyboard: radioKeyboard("s_card", {
+      id: "card_progress",
+      values: ["wavy", "bar"],
+      label: cardProgressLabel,
+      current: (s) => s.card_progress,
+      save: (u, v) => container.settingsDb.setCardProgress(u, v),
+    }),
   });
 
   const sCardAspect = new Window<SettingsData>({
     state: "s_card_aspect",
     getter: settingsGetter,
     text: () => cardAspectPickText(),
-    keyboard: Group(
-      [
-        radioSelect({
-          id: "card_aspect",
-          values: [...CARD_ASPECTS],
-          label: cardAspectLabel,
-          current: (s) => s.card_aspect,
-          save: (u, v) => container.settingsDb.setCardAspect(u, v),
-        }),
-        back("s_card"),
-      ],
-      { width: 1 },
-    ),
+    keyboard: radioKeyboard("s_card", {
+      id: "card_aspect",
+      values: [...CARD_ASPECTS],
+      label: cardAspectLabel,
+      current: (s) => s.card_aspect,
+      save: (u, v) => container.settingsDb.setCardAspect(u, v),
+    }),
   });
 
   // данные окон читаем из d.dialogData (не из ctx.dialog): под background() ctx headless
@@ -628,6 +683,7 @@ export function buildMenuDialog(bot: Bot, container: Container): Dialog {
       sQuality,
       sCard,
       sCardLayout,
+      sLook,
       sCardFields,
       sCardProgress,
       sCardAspect,

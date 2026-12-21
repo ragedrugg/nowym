@@ -414,6 +414,7 @@ test("D24: текст inline-запроса и result_id chosen — на DEBUG, 
     inlineLimiter: { check: () => [false, 3] as [boolean, number] },
     inlineOwners: new Map<string, number>(),
     inlineEffects: new Map<string, string>(),
+    getUserSettings: async () => ({}),
   } as unknown as Container;
   registerInline(bot as never, container);
   const prev = process.env.LOG_LEVEL;
