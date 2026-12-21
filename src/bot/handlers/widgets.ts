@@ -17,7 +17,12 @@ export function registerWidgetHandlers(bot: AppBot): void {
   const acknowledge = async (ctx: WidgetContext): Promise<void> => {
     const query = ctx.widgetQuery;
     if (!query) return;
-    await answerWidgetQuery({ api: ctx.api }, { widget_query_id: query.id });
+    // Widget requests are intentionally tiny; the client uses the answer only
+    // as a delivery acknowledgement while the widget updates its own view.
+    await answerWidgetQuery(
+      { api: ctx.api },
+      { widget_query_id: query.id, data: query.data.startsWith("line:") ? "ok" : undefined },
+    );
   };
 
   bot.on("widget_query", acknowledge);

@@ -5,11 +5,20 @@ import { registerWidgetHandlers } from "../src/bot/handlers/widgets.ts";
 import type { ApiBot } from "../src/bot/types.ts";
 import {
   answerWidgetQuery,
+  buildLyricsWidgetHtml,
   editMessageWidgetData,
   editSharedWidgetData,
   sendSharedWidget,
   sendWidget,
 } from "../src/bot/widgets.ts";
+
+test("lyrics widget embeds escaped LRC and uses TelegramWidget requests", () => {
+  const html = buildLyricsWidgetHtml("<title>", "A & B", [{ timeMs: 1200, text: "<line>" }]);
+  assert.match(html, /&lt;title&gt;/);
+  assert.match(html, /A &amp; B/);
+  assert.match(html, /TelegramWidget\.request\('line:'\+n\)/);
+  assert.doesNotMatch(html, /Telegram\.WebApp/);
+});
 
 test("widget API helpers delegate Bot API 10.5 methods with typed params", async () => {
   const calls: Array<[string, unknown]> = [];

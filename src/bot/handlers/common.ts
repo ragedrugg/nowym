@@ -1,6 +1,7 @@
 import { format, media, type User } from "yaebal";
 import { getLogger } from "../../infra/logging.ts";
 import { richCardOn } from "../../storage/settings.ts";
+import { filterLrcLines, parseLrc } from "../../yandex/lrc.ts";
 import { normalizeCoverUrl } from "../../yandex/media.ts";
 import { buildCardMeta, formatTrackBasics } from "../../yandex/metadata.ts";
 import type { CurrentTrack } from "../../yandex/ynison.ts";
@@ -23,6 +24,7 @@ import {
   tooOften,
 } from "../texts.ts";
 import { type ApiBot, type AppBot, type TgUser, tgUserOf } from "../types.ts";
+import { buildLyricsWidgetHtml, sendWidget } from "../widgets.ts";
 import { startAlbumUpload } from "./albums.ts";
 import { type CardPosition, sendTrackToChat } from "./inline/chat.ts";
 import { startPlaylistUpload } from "./playlists.ts";
@@ -59,7 +61,7 @@ async function checkLimitAndToken(
 
 /** у владельца снимок уже живёт в памяти watcher'а — ходить за ним в Ynison
  * (редирект + ожидание первого фрейма, секунды) незачем. Остальным — как раньше. */
-async function currentTrackOf(
+export async function currentTrackOf(
   container: Container,
   user: TgUser,
   token: string,
@@ -329,6 +331,54 @@ export function registerCommon(bot: AppBot, container: Container): void {
     if (ctx.chat?.type !== "private") return;
     const status = await ctx.reply(format`${FINDING_PLAYING}`);
     await renderNowPlaying(bot, ctx.chat.id, ctxUser(ctx), container, status.message_id);
+  });
+
+  bot.command("lyrics", async (ctx) => {
+    if (ctx.chat?.type !== "private") return;
+    const user = ctxUser(ctx);
+    const token = await container.resolveToken(user.id);
+    if (!token) {
+      await ctx.reply(format`${LOGIN_FIRST}`);
+      return;
+    }
+    const status = await ctx.reply(format`${FINDING_PLAYING}`);
+    try {
+      const current = await currentTrackOf(container, user, token);
+      const track = current?.track;
+      if (!track?.id) {
+        await say(bot, ctx.chat.id, status.message_id, format`${NOTHING_PLAYING}`);
+        return;
+      }
+      const yandex = await container.getYandexService(token, user.id);
+      const raw = await yandex.getTrackLyrics(track.id);
+      const lines = raw ? filterLrcLines(parseLrc(raw)) : [];
+      const [artist, title] = formatTrackBasics(track, "");
+
+      // Reuse the normal download/cache path: the resulting Telegram audio is
+      // the actual player; the widget is only the synchronized lyrics surface.
+      await sendTrackToChat({
+        bot,
+        chatId: ctx.chat.id,
+        userId: user.id,
+        user,
+        container,
+        trackId: String(track.id),
+        trackObj: track,
+        token,
+        statusMsgId: status.message_id,
+      });
+      await sendWidget(bot, {
+        chat_id: ctx.chat.id,
+        html: buildLyricsWidgetHtml(title, artist, lines, current?.progress_ms ?? 0),
+        height: 480,
+        caption: `${artist} — ${title}`,
+        allow_queries: true,
+        chat_data: JSON.stringify({ track_id: String(track.id) }),
+      });
+    } catch (e) {
+      log.error(`[lyrics] ошибка user=${user.id}: ${errText(e)}`);
+      await say(bot, ctx.chat.id, status.message_id, format`${ERROR_RETRY}`);
+    }
   });
 }
 

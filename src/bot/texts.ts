@@ -23,6 +23,7 @@ export const PUBLIC_COMMANDS = [
   { command: "start", description: "главное меню" },
   { command: "help", description: "как пользоваться" },
   { command: "np", description: "карточка того, что играет" },
+  { command: "lyrics", description: "трек и текст песни" },
   { command: "settings", description: "качество, подписи, карточка" },
   { command: "login", description: "войти в аккаунт" },
   { command: "logout", description: "выйти из аккаунта" },
@@ -62,6 +63,7 @@ ${code("ncore / speed / slow")} + название — эффект: ${EFFECT_NA
 ${blockquote(format`кинь ссылку на трек, альбом или плейлист — пришлю аудио сюда
 кнопка «${MENU_BTN.current}» в меню — пришлю трек, который играет сейчас
 ${code("/np")} — покажу, что играет сейчас
+${code("/lyrics")} — пришлю текущий трек и синхронный текст песни
 ${code("/settings")} — качество, подписи, карточка
 ${code("/login")} · ${code("/logout")} — вход и выход`)}`;
 }
