@@ -6,11 +6,11 @@ import { normalizeCoverUrl } from "../../yandex/media.ts";
 import { buildCardMeta, formatTrackBasics } from "../../yandex/metadata.ts";
 import type { CurrentTrack } from "../../yandex/ynison.ts";
 import { senderHandleOf } from "../captions.ts";
-import { buildCardImage } from "../cardBuilder.ts";
+import { buildCardImage, mintCardFileId } from "../cardBuilder.ts";
 import type { Container } from "../container.ts";
 import { startLogin } from "../dialogs.ts";
 import { nowPlayingMarkup } from "../markup.ts";
-import { errText } from "../richMessage.ts";
+import { errText, isApiError, makeRichSend } from "../richMessage.ts";
 import { say } from "../safeApi.ts";
 import {
   ALREADY_SENDING,
@@ -173,11 +173,30 @@ async function renderNowPlayingLocked(
       settings,
     });
 
-    await bot.api.sendPhoto({
-      chat_id: chatId,
-      photo: MediaUpload.buffer(image, "now_playing.jpg"),
-      reply_markup: nowPlayingMarkup(track.id!, container.botUsername),
-    });
+    const markup = nowPlayingMarkup(track.id!, container.botUsername);
+    const card = settings.rich_messages
+      ? await mintCardFileId(bot, container.channelId, image, `np:${track.id}`).catch(() => null)
+      : null;
+    if (card) {
+      try {
+        await makeRichSend(
+          bot,
+          { kind: "chat", chatId },
+          markup,
+        )({ blocks: [{ type: "photo", photo: { type: "photo", media: card.fileId } }] });
+      } catch (e) {
+        if (!isApiError(e) || ![400, 404].includes(Number((e as { code?: number }).code))) throw e;
+        await bot.api.sendPhoto({ chat_id: chatId, photo: card.fileId, reply_markup: markup });
+      } finally {
+        card.release();
+      }
+    } else {
+      await bot.api.sendPhoto({
+        chat_id: chatId,
+        photo: MediaUpload.buffer(image, "now_playing.jpg"),
+        reply_markup: nowPlayingMarkup(track.id!, container.botUsername),
+      });
+    }
     if (statusMsgId !== null) {
       try {
         await bot.api.deleteMessage({ chat_id: chatId, message_id: statusMsgId });

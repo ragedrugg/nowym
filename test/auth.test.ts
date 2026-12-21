@@ -435,10 +435,37 @@ test("D5: двойной тап «войти» — первый поток от�
   const p2 = auth.startDeviceAuth(1, onOk, () => {});
   const s2 = await p2; // второй стартовал первым и уже в active
   releaseFirst();
-  const s1 = await p1; // первый дошёл позже — он и есть «последний тап», второй отменяется
+  const s1 = await p1; // ответ от первого тапа опоздал
   releasePolls();
-  await Promise.all([s1!.done, s2!.done]);
+  assert.equal(s1, undefined);
+  await s2!.done;
   assert.equal(saved.length, 1, "сохранение ровно одно");
-  assert.equal(saved[0]!.access, "AT-dc1");
+  assert.equal(saved[0]!.access, "AT-dc2");
   assert.deepEqual(successes, [1]);
+});
+
+test("отмена до получения кода не запускает опрос и не меняет экран", async () => {
+  const { db, saved } = mkUsersDb();
+  let polls = 0;
+  const auth = new AuthService(
+    db,
+    {
+      requestDeviceCode: codeOf(30),
+      pollDeviceTokenOnce: async () => {
+        polls++;
+        return "pending" as const;
+      },
+      refreshAccessToken: noRefresh,
+    },
+    fastClock().opts,
+  );
+  const start = auth.startDeviceAuth(
+    1,
+    () => assert.fail(),
+    () => assert.fail(),
+  );
+  assert.ok(auth.cancelAuth(1));
+  assert.equal(await start, undefined);
+  assert.equal(polls, 0);
+  assert.deepEqual(saved, []);
 });

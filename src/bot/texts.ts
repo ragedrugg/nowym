@@ -40,28 +40,28 @@ const typeAnywhere = (botUsername: string | null): string =>
   `набери ${botMention(botUsername)} название в любом чате — или жми кнопки ниже`;
 
 export function startText(loggedIn: boolean, botUsername: string | null = null): FormattableString {
-  const base = format`👋 привет\n\nэто бот для одного жёлтого музыкального сервиса. кидает треки прямо в телеграм — по названию, по ссылке или просто тот, который у тебя сейчас играет\n\n`;
-  const tail = loggedIn ? typeAnywhere(botUsername) : "чтобы всё заработало — войди, это минута";
+  const base = format`👋 привет\n\nя кидаю музыку из одного жёлтого сервиса прямо в телеграм. найду трек по названию или цитате, а по ссылке пришлю и целый альбом или плейлист\n\n`;
+  const tail = loggedIn ? typeAnywhere(botUsername) : "для начала жми «войти»";
   return format`${base}${tail}`;
 }
 
 export function helpText(botUsername: string | null = null): FormattableString {
   return format`🎵 ${bold("что я умею")}
-кидаю треки, альбомы и плейлисты прямо в телеграм — по названию, ссылке, цитате из песни или тот, что играет у тебя сейчас
+найду трек по названию или строчке из песни. альбомы и плейлисты — по ссылке
 
 ⌨️ ${bold("inline — в любом чате")}
 набери ${code(botMention(botUsername))} и через пробел:
-${blockquote(format`${code("название")} — поиск треков (альбом и плейлист — по ссылке)
+${blockquote(format`${code("название")} — найду треки
 ${code("ссылка")} — трек, альбом или плейлист по ссылке
-${code("(пусто)")} — что играет сейчас + карточка
+ничего не пиши после пробела — покажу, что играет сейчас, и недавние треки
 ${code('"строка из песни"')} — поиск по цитате + текст песни
 ${code("недавнее")} — история прослушиваний (листается)
 ${code("ncore / speed / slow")} + название — эффект: ${EFFECT_NAMES.ncore} / ${EFFECT_NAMES.speed} / ${EFFECT_NAMES.slow}`)}
 
 💬 ${bold("в личке")}
-${blockquote(format`ссылка на трек, альбом или плейлист — пришлю сюда (альбом и плейлист — выгрузкой)
-кнопка «${MENU_BTN.current}» в меню — пришлю сам трек, который играет сейчас
-${code("/np")} — карточка того, что играет сейчас
+${blockquote(format`кинь ссылку на трек, альбом или плейлист — пришлю аудио сюда
+кнопка «${MENU_BTN.current}» в меню — пришлю трек, который играет сейчас
+${code("/np")} — покажу, что играет сейчас
 ${code("/settings")} — качество, подписи, карточка
 ${code("/login")} · ${code("/logout")} — вход и выход`)}`;
 }
@@ -91,6 +91,12 @@ export const LOGIN_START_FAILED = "сервис входа не ответил";
 export const LOGIN_INTERNAL_FAILED = "сбой на стороне бота";
 export const LOGIN_TIMEOUT_REASON = "код истёк";
 export const LOGIN_CANCELLED = "вход отменён";
+export function loginFailureReason(reason?: string): string {
+  if (!reason) return "";
+  if (reason === "timeout" || reason === "expired_token") return LOGIN_TIMEOUT_REASON;
+  if (reason === "access_denied") return "ты не подтвердил вход";
+  return reason === LOGIN_INTERNAL_FAILED ? reason : LOGIN_START_FAILED;
+}
 export const loginFailed = (why: string): FormattableString =>
   format`❌ не вышло войти — попробуй ещё раз${why ? format`\n\n${italic(why)}` : ""}`;
 export const LOGOUT_DONE = "✅ ты вышел из аккаунта\n\nвойти снова — кнопка ниже";
@@ -109,7 +115,7 @@ export const deviceFlowText = (l: LoginInfo): FormattableString => format`${LOGI
 2. введи код: ${code(l.userCode)}
 3. подтверди вход
 
-код живёт ${l.mins} мин
+${l.mins > 0 ? `код действует ещё до ${l.mins} мин` : LOGIN_TIMEOUT_REASON}
 
 ${italic("пароль остаётся у сервиса — ко мне приходит только токен на музыкальный api. в базе он лежит зашифрованным")}`;
 
@@ -147,7 +153,7 @@ export const TOAST_FINDING_PLAYING = "ищу, что играет…";
 export const TOAST_DRAWING_CARD = "рисую карточку…";
 export const DOWNLOADING_STATUS = "⬇️ качаю…";
 export const DELIVERY_UNKNOWN = "⚠️ не вышло подтвердить отправку — проверь чат и повтори, если трека нет";
-export const DELIVERY_PARTIAL = "❌ карточка пришла, а трек нет — попробуй ещё раз";
+export const DELIVERY_PARTIAL = "❌ карточка пришла, а трек — нет — попробуй ещё раз";
 export const TRACK_UNSUPPORTED = "❌ этот трек не поддерживается — он не из каталога";
 
 /** «⚠️ превосходное недоступно — отдаю оптимальное»: rich, чат и подпись. */
@@ -284,8 +290,8 @@ export const nowSendingBatch = (n: number): string => pluralTracks(n);
 export const etaLeft = (eta: string): string => `, осталось ~${eta}`;
 export const sendingNow = (what: string): FormattableString => format`📨 отправляю ${what}`;
 export const PREPARING_SEND = "📨 готовлю отправку…";
-export const downloadingInParallel = (tracks: string): FormattableString => format`⬇️ параллельно качаю ${tracks}`;
-export const FAILED_LIST_HEADER = "❌ не вышло:";
+export const downloadingInParallel = (tracks: string): FormattableString => format`⬇️ качаю ${tracks}`;
+export const FAILED_LIST_HEADER = "❌ не вышло отправить:";
 /** пометка трека >4.5 ч в итоге выгрузки — «повторить» его не касается. */
 export const TOO_LONG_MARK = "(слишком длинный)";
 export const UPLOAD_DONE = "✅ готово";
@@ -298,7 +304,7 @@ export const TRACK_LAYOUT_LABELS: Record<string, string> = {
   both: "всё",
   none: "ничего",
 };
-export const TRACK_SEND_MODE_LABELS: Record<string, string> = { stub: "пустышка", text_media: "текст → медиа" };
+export const TRACK_SEND_MODE_LABELS: Record<string, string> = { stub: "сначала аудио", text_media: "сначала текст" };
 export const TRACK_QUALITY_LABELS: Record<string, string> = {
   best: CODEC_LABELS.mp3,
   economy: CODEC_LABELS.aac,
@@ -358,14 +364,16 @@ ${bold("ничего")} — только аудиофайл`;
 
 export const sendModePickText = (): FormattableString => format`${bold("способ отправки (в inline)")}
 
-${bold("пустышка")} — сразу аудиофайл, который подменяется на трек
-${bold("текст → медиа")} — сначала «качаю артист — название», потом это сообщение становится треком`;
+${bold(TRACK_SEND_MODE_LABELS.stub!)} — пришлю короткое аудио и заменю его треком
+${bold(TRACK_SEND_MODE_LABELS.text_media!)} — напишу «качаю…», потом заменю сообщение треком
+
+готовый трек могу прислать сразу. для эффектов, цитат и другого качества сначала покажу текст`;
 
 export const qualityPickText = (): FormattableString => format`${bold("качество звука")}
 
-${bold(CODEC_LABELS.mp3)} — mp3 до 320 кбит/с
-${bold(CODEC_LABELS.aac)} — до 192 кбит/с, легче и быстрее
-${bold(CODEC_LABELS.flac)} — flac без потерь, файлы тяжёлые`;
+${bold(CODEC_LABELS.mp3)} — лучший доступный mp3 или aac
+${bold(CODEC_LABELS.aac)} — до 192 кбит/с, если есть. иначе — самый лёгкий вариант
+${bold(CODEC_LABELS.flac)} — flac без потерь. если не выйдет — пришлю в оптимальном качестве`;
 
 export const cardRootText = (s: UserSettings): FormattableString => format`${bold("🖼 карточка")}
 
@@ -375,7 +383,7 @@ export const cardRootText = (s: UserSettings): FormattableString => format`${bol
 подпись и кнопки: ${bold(cardLayoutLabel(s.card_layout))}
 
 ${bold("карточка + трек")}: ${bold(onOffLabel(s.rich_messages))}
-${italic("карточка и трек приходят одним сообщением; если не выйдет — пришлю двумя")}`;
+${italic("в поиске появится вариант «карточка + трек». в личке пришлю их вместе, а если не выйдет — отдельно")}`;
 
 export const cardAspectPickText = (): FormattableString => format`${bold("соотношение сторон")}
 
@@ -440,6 +448,8 @@ export const ADMIN = {
   broadcastConfirm: (n: number): FormattableString => format`разослать это сообщение ${bold(String(n))} пользователям?`,
   cancelled: "отменено",
   draftStale: "черновик рассылки устарел — начни заново через /broadcast",
+  broadcastBusy: "рассылка уже идёт — дождись или жми «остановить»",
+  broadcastFailed: "❌ не вышло запустить рассылку — попробуй ещё раз через /broadcast",
   broadcastStarted: "начинаю рассылку…",
   stopping: "останавливаю…",
   notRunning: "рассылка уже не идёт",

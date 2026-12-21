@@ -34,6 +34,7 @@ const SAMPLES: Record<string, unknown[][]> = {
   privateHint: [[null]],
   loginOk: [["somebot"]],
   loginFailed: [[""], [T.LOGIN_TIMEOUT_REASON], [T.LOGIN_START_FAILED], [T.LOGIN_INTERNAL_FAILED]],
+  loginFailureReason: [["timeout"], ["access_denied"], ["other"]],
   deviceFlowText: [[{ userCode: "ABCD-EFGH", verificationUrl: "https://ya.ru/device", mins: 5 }]],
   tooOften: [[0.2], [7.2]],
   tooOftenButton: [[0.2], [7.2]],

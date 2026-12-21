@@ -121,8 +121,7 @@ export async function startUpload(
       return;
     }
     log.error(`[${noun}] ошибка user=${userId}: ${e}`);
-    // после передачи слота sendAlbum сам разбирается со своими ошибками
-    if (!handedOff && progressMsg) await progressMsg.edit(format`${ERROR_RETRY}`).catch(() => {});
+    if (progressMsg) await progressMsg.edit(format`${ERROR_RETRY}`).catch(() => {});
   } finally {
     if (!handedOff) container.albumService.release(userId);
   }
@@ -162,20 +161,21 @@ export function registerAlbums(bot: Bot, container: Container): void {
   );
 
   bot.callbackQuery("cancel_album", async (ctx) => {
-    const cancelled = container.albumService.cancel(ctx.from.id);
+    const cancelled =
+      ctx.message?.chat.id === ctx.from.id && container.albumService.cancel(ctx.from.id, ctx.message.id);
     await ctx.answer(cancelled ? CB_CANCELLING : CB_NOTHING_TO_CANCEL);
   });
 
   bot.callbackQuery(/^album_retry:/, async (ctx) => {
     const msgId = Number(cbData(ctx).split(":", 2)[1]);
-    if (!Number.isFinite(msgId)) {
+    if (!ctx.message || ctx.message.id !== msgId || !Number.isSafeInteger(msgId)) {
       await ctx.answer({ text: CB_FAILED, show_alert: true });
       return;
     }
 
     // peek, не take: до всех проверок буфер не трогаем — иначе чужой тап (или
     // тап мимо владельца) сжирал бы retry чужого альбома без права на него.
-    const peeked = container.albumService.peekRetry(msgId);
+    const peeked = container.albumService.peekRetry(ctx.message.chat.id, msgId);
     if (!peeked) {
       await ctx.answer({ text: CB_TOO_LATE, show_alert: true });
       return;
@@ -185,31 +185,28 @@ export function registerAlbums(bot: Bot, container: Container): void {
       return;
     }
 
-    // isActive тут — только быстрый предварительный отсев для UX (не тратить
-    // popRetry впустую на очевидно занятый слот). Настоящая атомарная проверка —
-    // внутри retryFailed (tryBegin синхронно, до наших await'ов ниже).
-    if (container.albumService.isActive(peeked.userId)) {
+    const service = container.albumService;
+    if (service.isActive(peeked.userId)) {
       await ctx.answer({ text: CB_UPLOAD_BUSY, show_alert: true });
       return;
     }
-
-    // все проверки прошли — теперь забираем буфер по-настоящему
-    const buf = container.albumService.popRetry(msgId);
-    if (!buf) {
-      await ctx.answer({ text: CB_TOO_LATE, show_alert: true });
-      return;
+    await ctx.answer(CB_RETRYING).catch(() => {});
+    const progressMsg = new ProgressMessage(bot, peeked.chatId, msgId);
+    try {
+      const token = await container.resolveToken(peeked.userId);
+      if (!token) {
+        await progressMsg.edit(format`${LOGIN_FIRST}`);
+        return;
+      }
+      const yandex = await container.getYandexService(token, peeked.userId);
+      // После сетевых await повторно проверяем именно эту попытку. До tryBegin больше нет await.
+      if (service.peekRetry(peeked.chatId, msgId) !== peeked || service.isActive(peeked.userId)) return;
+      service.popRetry(peeked.chatId, msgId);
+      await service.retryFailed({ ...peeked, progressMsg, yandex });
+    } catch (e) {
+      log.warning(`[retry] user=${peeked.userId}: ${e}`);
+      await progressMsg.edit(format`${ERROR_RETRY}`);
     }
-
-    const progressMsg = ctx.message ? new ProgressMessage(bot, ctx.message.chat.id, ctx.message.id) : null;
-    const started = await container.albumService.retryFailed({
-      chatId: buf.chatId,
-      userId: buf.userId,
-      tracks: buf.tracks,
-      albumData: buf.albumData,
-      progressMsg,
-      yandex: buf.yandex,
-    });
-    await ctx.answer(started ? CB_RETRYING : { text: CB_UPLOAD_BUSY, show_alert: true });
   });
 
   log.debug("album-хендлеры зарегистрированы");

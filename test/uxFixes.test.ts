@@ -54,7 +54,7 @@ test("registerPrivateFallback: подсказка в личке на текст;
 
 test("тексты: старт и help без устаревших формулировок", () => {
   assert.match(startText(true).toString(), /набери @nowymbot название в любом чате/);
-  assert.match(startText(false).toString(), /войди, это минута/);
+  assert.match(startText(false).toString(), /жми «войти»/);
   const help = helpText().toString();
   assert.match(help, /плейлист/);
   assert.match(help, /ncore/);

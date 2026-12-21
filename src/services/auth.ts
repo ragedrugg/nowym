@@ -32,6 +32,7 @@ export interface DeviceAuthState {
 
 interface ActiveAuth {
   state: DeviceAuthState;
+  deadline: number;
   cancelled: boolean;
 }
 
@@ -46,6 +47,7 @@ export interface AuthClock {
 }
 
 export class AuthService {
+  private starting = new Map<number, symbol>();
   private active = new Map<number, ActiveAuth>();
 
   private usersDb: UsersDb;
@@ -63,43 +65,42 @@ export class AuthService {
     this.clock = clock;
   }
 
-  /** запустить device flow. если уже идёт — отменит старую и стартанёт новую. */
-  async startDeviceAuth(userId: number, onSuccess: OnSuccess, onFailure: OnFailure): Promise<DeviceAuthState | null> {
-    const existing = this.active.get(userId);
-    if (existing) {
-      existing.cancelled = true;
-      this.active.delete(userId);
-    }
-
+  /** null — ошибка запуска, undefined — запрос отменён или заменён более новым. */
+  async startDeviceAuth(
+    userId: number,
+    onSuccess: OnSuccess,
+    onFailure: OnFailure,
+  ): Promise<DeviceAuthState | null | undefined> {
+    this.cancelAuth(userId);
     const s = getSettings();
+    const request = Symbol();
+    this.starting.set(userId, request);
     let code: DeviceCode;
     try {
       code = await this.lib.requestDeviceCode(undefined, "мойва", s.YANDEX_OAUTH_CLIENT_ID);
-      if (!code.deviceCode) {
+      if (this.starting.get(userId) !== request) return undefined;
+      if (!code.deviceCode || !code.userCode || !code.verificationUrl) {
         log.error(`device code не получен для ${userId}: пустой ответ`);
         return null;
       }
     } catch (e) {
+      if (this.starting.get(userId) !== request) return undefined;
       log.error(`device code не получен для ${userId}: ${e}`);
       return null;
+    } finally {
+      if (this.starting.get(userId) === request) this.starting.delete(userId);
     }
 
-    // двойной тап «войти»: параллельный start мог проскочить проверку existing
-    // выше и уже завести свой poll-цикл, пока мы ждали requestDeviceCode —
-    // отменяем его, иначе он сохранит токен и отрендерит окно мимо нас.
-    const raced = this.active.get(userId);
-    if (raced) {
-      raced.cancelled = true;
-      this.active.delete(userId);
-    }
-
+    const expiresIn = Math.min(code.expiresIn ?? AUTH_TIMEOUT_SEC, AUTH_TIMEOUT_SEC);
+    if (expiresIn <= 0) return null;
     const entry: ActiveAuth = {
+      deadline: this.clock.now() + expiresIn * 1000,
       cancelled: false,
       state: {
         userId,
         verificationUrl: code.verificationUrl ?? "",
         userCode: code.userCode ?? "",
-        expiresIn: Math.min(code.expiresIn ?? AUTH_TIMEOUT_SEC, AUTH_TIMEOUT_SEC),
+        expiresIn,
         done: Promise.resolve(),
       },
     };
@@ -109,6 +110,7 @@ export class AuthService {
     // зависает на экране «введи код» — зовём onFailure и тут, как во всех
     // остальных ветках отказа внутри pollLoop.
     entry.state.done = this.pollLoop(entry, code, onSuccess, onFailure).catch(async (e) => {
+      if (entry.cancelled) return;
       log.error(`pollLoop упал для ${userId}: ${e}`);
       try {
         await onFailure(userId, LOGIN_INTERNAL_FAILED);
@@ -122,6 +124,7 @@ export class AuthService {
   }
 
   cancelAuth(userId: number): boolean {
+    if (this.starting.delete(userId)) return true;
     const entry = this.active.get(userId);
     if (entry && !entry.cancelled) {
       entry.cancelled = true;
@@ -137,7 +140,9 @@ export class AuthService {
   }
 
   getState(userId: number): DeviceAuthState | null {
-    return this.active.get(userId)?.state ?? null;
+    const entry = this.active.get(userId);
+    if (!entry) return null;
+    return { ...entry.state, expiresIn: Math.max(0, Math.ceil((entry.deadline - this.clock.now()) / 1000)) };
   }
 
   /** обновляет access через refresh (OAuth2 refresh grant), сохраняет в БД. */
@@ -167,11 +172,11 @@ export class AuthService {
     const userId = entry.state.userId;
     const s = getSettings();
     let interval = Math.max(code.interval ?? 5, 3) * 1000;
-    const deadline = this.clock.now() + entry.state.expiresIn * 1000;
+    const deadline = entry.deadline;
 
     try {
       while (true) {
-        await this.clock.sleepFn(interval);
+        await this.clock.sleepFn(Math.min(interval, Math.max(0, deadline - this.clock.now())));
         if (entry.cancelled) {
           log.info(`авторизация отменена ${userId}`);
           return;
@@ -193,6 +198,7 @@ export class AuthService {
             s.YANDEX_OAUTH_CLIENT_SECRET,
           );
         } catch (e) {
+          if (entry.cancelled) return;
           const reason = e instanceof DeviceAuthError ? e.message : String(e);
           log.warning(`DeviceAuthError ${userId}: ${reason}`);
           await onFailure(userId, reason);
@@ -212,6 +218,7 @@ export class AuthService {
         }
 
         await this.usersDb.save(userId, token.accessToken!, token.refreshToken ?? null, token.expiresIn ?? null);
+        if (entry.cancelled) return;
         log.info(`авторизация ок для ${userId}`);
         await onSuccess(userId);
         return;

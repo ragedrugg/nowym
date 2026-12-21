@@ -30,7 +30,7 @@ function mkRetryBuf(over: Partial<{ chatId: number; userId: number }> = {}) {
     userId: over.userId ?? 2,
     tracks: [] as YaTrack[],
     albumData: {} as AlbumData,
-    yandex: {} as YandexClient,
+    originalTotal: 1,
   };
 }
 
@@ -58,16 +58,16 @@ test("peekRetry — не удаляет запись; popRetry — удаляе�
   const buf = mkRetryBuf();
   (svc as unknown as { putRetry(id: number, b: typeof buf): void }).putRetry(100, buf);
 
-  assert.deepEqual(svc.peekRetry(100), buf);
-  assert.deepEqual(svc.peekRetry(100), buf, "повторный peek не должен трогать буфер");
-  assert.deepEqual(svc.popRetry(100), buf);
-  assert.equal(svc.popRetry(100), null, "после pop буфер пуст");
+  assert.deepEqual(svc.peekRetry(1, 100), buf);
+  assert.deepEqual(svc.peekRetry(1, 100), buf, "повторный peek не должен трогать буфер");
+  assert.deepEqual(svc.popRetry(1, 100), buf);
+  assert.equal(svc.popRetry(1, 100), null, "после pop буфер пуст");
 });
 
 test("peekRetry/popRetry — несуществующий messageId → null", () => {
   const svc = mkService();
-  assert.equal(svc.peekRetry(999), null);
-  assert.equal(svc.popRetry(999), null);
+  assert.equal(svc.peekRetry(1, 999), null);
+  assert.equal(svc.popRetry(1, 999), null);
 });
 
 test("peekRetry/popRetry — запись старше TTL (30 мин) не отдаётся", () => {
@@ -79,8 +79,8 @@ test("peekRetry/popRetry — запись старше TTL (30 мин) не от
     (svc as unknown as { putRetry(id: number, b: typeof buf): void }).putRetry(100, buf);
 
     Date.now = () => 1_000_000 + 1_800_001; // за порогом RETRY_BUFFER_TTL_MS
-    assert.equal(svc.peekRetry(100), null);
-    assert.equal(svc.popRetry(100), null);
+    assert.equal(svc.peekRetry(1, 100), null);
+    assert.equal(svc.popRetry(1, 100), null);
   } finally {
     Date.now = realNow;
   }
@@ -405,9 +405,9 @@ test("D17: forgetUser выкидывает retry-буферы юзера (дер
   put(101, mkRetryBuf({ userId: 2 }));
   put(102, mkRetryBuf({ userId: 3 }));
   svc.forgetUser(2);
-  assert.equal(svc.peekRetry(100), null);
-  assert.equal(svc.peekRetry(101), null);
-  assert.notEqual(svc.peekRetry(102), null);
+  assert.equal(svc.peekRetry(1, 100), null);
+  assert.equal(svc.peekRetry(1, 101), null);
+  assert.notEqual(svc.peekRetry(1, 102), null);
 });
 
 test("D12: startUpload — лимит с retryAfter < 0.5 с показывает «подожди 1 сек», а не 0", async () => {
@@ -425,4 +425,36 @@ test("D12: startUpload — лимит с retryAfter < 0.5 с показывае�
   await startUpload(bot, 1, 1, container, "альбом", "nf" as never, async () => null);
   assert.equal(sent.length, 1);
   assert.match(sent[0]!, /подожди 1 сек/);
+});
+
+test("повтор: одинаковый message_id в разных чатах не смешивает выгрузки", () => {
+  const svc = mkService();
+  const store = svc as unknown as { putRetry(id: number, buf: ReturnType<typeof mkRetryBuf>): void };
+  for (const id of [1, 2]) store.putRetry(88, mkRetryBuf({ chatId: id, userId: id }));
+  assert.equal(svc.popRetry(2, 88)?.userId, 2);
+  assert.equal(svc.popRetry(1, 88)?.userId, 1);
+});
+
+test("resume: временный сбой не удаляет прогресс", async () => {
+  let deleted = false;
+  const svc = mkServiceWith(
+    {
+      ...inflightDb(),
+      deleteInflight: async () => {
+        deleted = true;
+      },
+    },
+    async () => ({}) as UserSettings,
+  );
+  await svc.resumeInflight({
+    resolveToken: async () => "tok",
+    getYandexClient: async () =>
+      ({
+        getAlbum: async () => {
+          throw Error("timeout");
+        },
+      }) as unknown as YandexClient,
+  });
+  assert.equal(deleted, false);
+  assert.equal(svc.isActive(1), false);
 });

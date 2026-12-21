@@ -14,6 +14,7 @@ import { buildMenuDialog } from "./bot/dialogs.ts";
 import { registerHandlers } from "./bot/handlers/index.ts";
 import { resolveIconSet } from "./bot/iconSet.ts";
 import { PollingWatchdog } from "./bot/pollingWatchdog.ts";
+import { installRichUi } from "./bot/richUi.ts";
 import { safeAnswerCb } from "./bot/safeApi.ts";
 import { STALE_MENU } from "./bot/texts.ts";
 import { AdminAlerter } from "./infra/adminAlerter.ts";
@@ -50,6 +51,7 @@ async function main(): Promise<void> {
   // BOT_API_BASE_URL задан → self-hosted Bot API server + long-polling; пусто → облако + webhook
   const localApi = Boolean(s.BOT_API_BASE_URL);
   const bot = localApi ? new Bot(s.API_TOKEN, { api: { baseURL: s.BOT_API_BASE_URL } }) : new Bot(s.API_TOKEN);
+  installRichUi(bot);
   const container = new Container();
   const webhookUrl = s.WEBHOOK_HOST.replace(/\/+$/, "") + s.WEBHOOK_PATH;
 

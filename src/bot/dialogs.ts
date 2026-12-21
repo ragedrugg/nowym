@@ -48,12 +48,12 @@ import {
   LOGIN_EMOJI,
   LOGIN_PREPARING,
   LOGIN_START_FAILED,
-  LOGIN_TIMEOUT_REASON,
   LOGOUT_DONE,
   LOGOUT_DONE_FALLBACK,
   type LoginInfo,
   layoutPickText,
   loginFailed,
+  loginFailureReason,
   loginOk,
   MENU_BTN,
   NOT_LOGGED_IN,
@@ -148,7 +148,7 @@ type LoginData = {
 const toLoginInfo = (st: DeviceAuthState): LoginInfo => ({
   userCode: st.userCode,
   verificationUrl: st.verificationUrl,
-  mins: Math.floor(st.expiresIn / 60),
+  mins: Math.ceil(st.expiresIn / 60),
 });
 
 /** Device-flow: проверки → старт → окно `login`. Async-колбэки успеха/провала
@@ -185,6 +185,7 @@ export async function startLogin(dialog: DialogManager, bot: Bot, container: Con
   const onFailure = (uid: number, reason: string): Promise<void> =>
     finishLogin(uid, "login_fail", { failReason: reason });
   const state = await container.authService.startDeviceAuth(userId, onSuccess, onFailure);
+  if (state === undefined) return;
   if (!state) {
     await dialog.switchTo("login_fail", {
       data: { failReason: LOGIN_START_FAILED },
@@ -591,7 +592,7 @@ export function buildMenuDialog(bot: Bot, container: Container): Dialog {
     state: "login_fail",
     text: (d) => {
       const r = ld(d).failReason;
-      const why = r === "timeout" ? LOGIN_TIMEOUT_REASON : (r ?? "");
+      const why = loginFailureReason(r);
       return loginFailed(why);
     },
     keyboard: Group(

@@ -5,8 +5,11 @@
  * перезаписывается, старая пустышка удаляется фоном.
  *
  * Отправку в канал делегируем интерфейсу TelegramSender (ChannelSender поверх
- * GramIO; flood-control 429 обрабатывается его floodRetry). */
+ * GramIO bot.api; flood-control 429 обрабатывается его floodRetry). */
 
+import { mkdir, mkdtemp, open, rm } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { sleep, withTimeout } from "../infra/async.ts";
 import { type HttpClient, ResponseTooLargeError } from "../infra/http.ts";
 import { getLogger } from "../infra/logging.ts";
@@ -15,7 +18,7 @@ import type { CacheDb } from "../storage/cache.ts";
 import type { TrackCacheResult } from "../storage/types.ts";
 import { createEmptyMp3, getFilename } from "../tagging/emptyMp3.ts";
 import type { AudioTransform, TaggingService } from "../tagging/service.ts";
-import { hasAudioMagic } from "../yandex/audioMagic.ts";
+import { AUDIO_MAGIC_BYTES, hasAudioMagic } from "../yandex/audioMagic.ts";
 import { fetchCover, origCoverUrl } from "../yandex/media.ts";
 import { estimateTrackBytes, HEAVY_TRACK_BYTES, MAX_TRACK_BYTES } from "../yandex/metadata.ts";
 import type { TrackMetadata } from "../yandex/types.ts";
@@ -43,9 +46,10 @@ export interface SendAudioOpts {
   thumbnail?: Buffer | null;
 }
 
-/** канало-привязанная отправка — обёртка над GramIO bot.api. */
+export type AudioPayload = Buffer | { path: string };
+/** канало-привязанная отправка — обёртка над bot.api. */
 export interface TelegramSender {
-  sendAudioToChannel(audio: Buffer, opts: SendAudioOpts): Promise<SentAudio>;
+  sendAudioToChannel(audio: AudioPayload, opts: SendAudioOpts): Promise<SentAudio>;
   deleteChannelMessage(messageId: number): Promise<void>;
 }
 
@@ -90,7 +94,7 @@ export class CacheService {
     if (signal?.aborted) {
       return { telegram_file_id: "", is_cached: false, filename };
     }
-    const fileId = await this.uploadEmptyTrack(trackId, artist, title, album, thumbUrl, duration);
+    const fileId = await this.uploadEmptyTrack(trackId, artist, title, album, thumbUrl, duration, signal);
     return { telegram_file_id: fileId, is_cached: false, filename };
   }
 
@@ -146,21 +150,24 @@ export class CacheService {
     album: string | null,
     thumbUrl: string | null,
     duration: number | null,
+    signal?: AbortSignal,
   ): Promise<string> {
-    const emptyMp3 = createEmptyMp3(artist, title, album);
     const filename = getFilename(artist, title);
 
     return this.channelSendLock.run(async () => {
+      if (signal?.aborted) return "";
       // перепроверяем — пока ждали семафор, параллельный запрос мог создать пустышку
       const cached = await this.cache.get(trackId);
       if (cached) return cached.telegram_file_id;
 
-      const sent = await this.sender.sendAudioToChannel(emptyMp3, {
+      if (signal?.aborted) return "";
+      const sent = await this.sender.sendAudioToChannel(createEmptyMp3(artist, title, album), {
         filename,
         title,
         performer: artist,
         duration: 1,
       });
+      if (!sent.fileId) throw Error("Telegram не вернул file_id пустышки");
       await this.cache.save(trackId, sent.fileId, false, {
         telegram_message_id: sent.messageId,
         has_metadata: false,
@@ -233,46 +240,30 @@ export class CacheService {
     }
   }
 
-  /** audio (racing+retry) и cover параллельно, теги поверх. */
-  private async downloadWithMetadata(
-    getUrl: UrlGetter,
-    metadata: CacheMetadata,
-    codec = "mp3",
-    transform?: AudioTransform,
-  ): Promise<[Buffer, Buffer | null] | null> {
-    // preflight: оценка размера ДО скачивания. Двойной буфер (качка+теги) в RAM при
-    // 7.8гб всего → большой файл = OOM-kill. Отказываем заранее, не тратя трафик.
-    const estBytes = estimateTrackBytes(metadata.duration, metadata.bitrate_kbps, codec);
-    if (estBytes > MAX_TRACK_BYTES) {
-      log.warning(`трек ~${mb(estBytes)} > лимит ${mb(MAX_TRACK_BYTES)} — пропуск (защита RAM), не качаю`);
-      return null;
-    }
-    return this.fetchAndTag(getUrl, metadata, codec, transform, !estBytes || estBytes > HEAVY_TRACK_BYTES);
-  }
-
   private async fetchAndTag(
     getUrl: UrlGetter,
     metadata: CacheMetadata,
     codec: string,
     transform: AudioTransform | undefined,
-    solo: boolean,
-  ): Promise<[Buffer, Buffer | null] | null> {
+    diskPath: string | undefined,
+  ): Promise<[AudioPayload, Buffer | null] | null> {
     // thumbData — мелкая обложка для миниатюры Telegram (как cover_url, ~400x400);
     // embedData — /orig для вшивания в файл. На сбой orig фолбэк на thumb.
     let thumbData = metadata.cover_data;
     let embedData = metadata.cover_data;
     const coverUrl = metadata.cover_url || "";
-    // solo: одиночная качка (тяжёлый трек) вместо racing — иначе до 3× файла в RAM
-    const fetchAudio = (): Promise<Buffer | null> =>
-      solo ? this.soloDownload(getUrl, codec) : this.racingDownloadWithRetry(getUrl, codec);
+    const fetchAudio = () =>
+      diskPath ? this.downloadFile(getUrl, codec, diskPath) : this.racingDownloadWithRetry(getUrl, codec);
 
-    let audioData: Buffer | null;
+    let audioData: AudioPayload | null;
     if (thumbData === null && coverUrl) {
       const origUrl = origCoverUrl(coverUrl);
       const [audio, thumb, orig] = await Promise.all([
         fetchAudio(),
         fetchCover(coverUrl, this.http),
-        origUrl && origUrl !== coverUrl ? fetchCover(origUrl, this.http) : Promise.resolve(null),
+        (!diskPath || transform) && origUrl && origUrl !== coverUrl
+          ? fetchCover(origUrl, this.http)
+          : Promise.resolve(null),
       ]);
       audioData = audio;
       thumbData = thumb;
@@ -282,6 +273,12 @@ export class CacheService {
     }
 
     if (audioData === null) return null;
+    if (!Buffer.isBuffer(audioData)) {
+      const path = transform
+        ? await this.tagging.addMetadataFile(audioData.path, { ...metadata, cover_data: embedData }, transform)
+        : audioData.path;
+      return [{ path }, thumbData];
+    }
     // post-download точный гейт: оценка по битрейту могла занизить
     if (audioData.length > MAX_TRACK_BYTES) {
       log.warning(`трек по факту ${mb(audioData.length)} > лимит — отказ до тегов/заливки`);
@@ -297,24 +294,22 @@ export class CacheService {
   }
 
   /** одиночная качка с последовательными ретраями — для тяжёлых треков (без racing-параллелизма). */
-  private async soloDownload(getUrl: UrlGetter, codec: string): Promise<Buffer | null> {
+  private async downloadFile(getUrl: UrlGetter, codec: string, path: string): Promise<AudioPayload | null> {
     const url = await withTimeout(getUrl(), 30_000);
     if (!url) return null;
+    await this.http.downloadAudioFile(url, path, AbortSignal.timeout(480_000), MAX_TRACK_BYTES);
+    const file = await open(path, "r");
     try {
-      const data = await this.http.downloadAudio(url, 3, AbortSignal.timeout(480_000), MAX_TRACK_BYTES);
-      if (!hasAudioMagic(data, codec)) {
-        log.warning(`[solo] байты не похожи на контейнер ${codec} — отбрасываю`);
-        return null;
-      }
-      return data;
-    } catch (e) {
-      log.warning(`[solo] качка большого трека не вышла: ${e}`);
-      return null;
+      const head = Buffer.alloc(AUDIO_MAGIC_BYTES);
+      const { bytesRead } = await file.read(head);
+      return bytesRead && hasAudioMagic(head.subarray(0, bytesRead), codec) ? { path } : null;
+    } finally {
+      await file.close();
     }
   }
 
   private async sendAudio(
-    audioWithMetadata: Buffer,
+    audioWithMetadata: AudioPayload,
     coverData: Buffer | null,
     m: CacheMetadata,
     codec = "mp3",
@@ -338,14 +333,7 @@ export class CacheService {
     wavePauseMs = 3_000,
   ): Promise<Buffer | null> {
     for (let wave = 1; wave <= waves; wave++) {
-      let data: Buffer | null;
-      try {
-        data = await this.racingDownload(getUrl, 3, 2_500, 90_000, codec);
-      } catch (e) {
-        if (e instanceof ResponseTooLargeError)
-          return e.bytes > MAX_TRACK_BYTES ? null : this.soloDownload(getUrl, codec);
-        throw e;
-      }
+      const data = await this.racingDownload(getUrl, 3, 2_500, 90_000, codec);
       if (data !== null) return data;
       if (wave < waves) {
         log.info(`[racing] волна ${wave} проиграла, повтор через ${wavePauseMs / 1000}с`);
@@ -487,21 +475,42 @@ export class CacheService {
       };
     }
 
-    const prepared = await this.downloadWithMetadata(getUrl, meta, codec, transform);
-    if (prepared === null) {
-      log.error(`трек ${trackId}: не скачался`);
-      return null;
-    }
-    const [audioWithMetadata, coverData] = prepared;
+    const estimate = estimateTrackBytes(meta.duration, meta.bitrate_kbps, codec);
+    if (estimate > MAX_TRACK_BYTES) return null;
+    let dir: string | undefined;
+    try {
+      let prepared: [AudioPayload, Buffer | null] | null | undefined;
+      if (estimate && estimate <= HEAVY_TRACK_BYTES) {
+        try {
+          prepared = await this.fetchAndTag(getUrl, meta, codec, transform, undefined);
+        } catch (e) {
+          if (!(e instanceof ResponseTooLargeError) || e.bytes > MAX_TRACK_BYTES) throw e;
+        }
+      }
+      if (prepared === undefined) {
+        const root = join(homedir(), ".cache", "nowym-audio");
+        await mkdir(root, { recursive: true, mode: 0o700 });
+        dir = await mkdtemp(join(root, "track-"));
+        prepared = await this.fetchAndTag(getUrl, meta, codec, transform, join(dir, "audio"));
+      }
+      if (prepared === null) {
+        log.error(`трек ${trackId}: не скачался`);
+        return null;
+      }
+      const [audioWithMetadata, coverData] = prepared;
 
-    // при transform аудио перекодировано в mp3 — отдаём/кэшируем под mp3, не исходным кодеком.
-    const outCodec = transform ? "mp3" : codec;
-    const sent = await this.channelSendLock.run(() => this.sendAudio(audioWithMetadata, coverData, meta!, outCodec));
-    if (!sent.fileId) {
-      log.error(`трек ${trackId}: канал не вернул file_id — не кэширую`); // иначе is_cached=true с пустым file_id отравит кэш навсегда
-      return null;
+      // при transform аудио перекодировано в mp3 — отдаём/кэшируем под mp3, не исходным кодеком.
+      const outCodec = transform ? "mp3" : codec;
+      const sent = await this.channelSendLock.run(() => this.sendAudio(audioWithMetadata, coverData, meta!, outCodec));
+      if (!sent.fileId) {
+        log.error(`трек ${trackId}: канал не вернул file_id — не кэширую`); // иначе is_cached=true с пустым file_id отравит кэш навсегда
+        return null;
+      }
+      await this.persistCached(trackId, sent.fileId, sent.messageId, meta, true, quality);
+      return sent.fileId;
+    } finally {
+      if (dir)
+        await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch((e) => log.warning(`очистка аудио: ${e}`));
     }
-    await this.persistCached(trackId, sent.fileId, sent.messageId, meta, true, quality);
-    return sent.fileId;
   }
 }

@@ -2,11 +2,12 @@
  *
  * Канало-привязанная отправка вынесена в отдельный адаптер; 429-флуд берёт
  * на себя локальный floodRetry (см. ниже). */
-import type { Bot } from "gramio";
-import { MediaUpload } from "gramio";
+import { openAsBlob } from "node:fs";
+import { type Bot, MediaUpload } from "gramio";
 import { floodRetry } from "../infra/floodRetry.ts";
 import { getLogger } from "../infra/logging.ts";
-import type { SendAudioOpts, SentAudio, TelegramSender } from "../services/cache.ts";
+import type { AudioPayload, SendAudioOpts, SentAudio, TelegramSender } from "../services/cache.ts";
+import { getSettings } from "../settings.ts";
 
 const log = getLogger("bot.telegram_sender");
 
@@ -29,7 +30,12 @@ export class ChannelSender implements TelegramSender {
     this.channelId = channelId;
   }
 
-  async sendAudioToChannel(audio: Buffer, opts: SendAudioOpts): Promise<SentAudio> {
+  async sendAudioToChannel(audio: AudioPayload, opts: SendAudioOpts): Promise<SentAudio> {
+    if (!Buffer.isBuffer(audio)) {
+      const { BOT_API_BASE_URL, API_TOKEN } = getSettings();
+      const base = (BOT_API_BASE_URL || "https://api.telegram.org").replace(/\/+$/, "").replace(/\/bot$/, "");
+      return sendFile(`${base}/bot${API_TOKEN}/sendAudio`, this.channelId, audio.path, opts);
+    }
     const msg = await flood(() =>
       this.bot.api.sendAudio({
         chat_id: this.channelId,
@@ -54,4 +60,32 @@ export class ChannelSender implements TelegramSender {
       log.debug(`не вышло удалить msg=${messageId} из канала: ${e}`);
     }
   }
+}
+
+// Node FormData читает file-backed Blob по частям.
+export function sendFile(url: string, channelId: string, path: string, opts: SendAudioOpts): Promise<SentAudio> {
+  return flood(async () => {
+    const body = new FormData();
+    body.set("chat_id", channelId);
+    body.set("title", opts.title);
+    body.set("performer", opts.performer);
+    body.set("duration", String(opts.duration));
+    body.set("audio", await openAsBlob(path, { type: "application/octet-stream" }), opts.filename);
+    if (opts.thumbnail)
+      body.set("thumbnail", new Blob([new Uint8Array(opts.thumbnail)], { type: "image/jpeg" }), "cover.jpg");
+    const res = await fetch(url, { method: "POST", body, redirect: "error", signal: AbortSignal.timeout(480000) });
+    const data = (await res.json()) as {
+      ok: boolean;
+      error_code?: number;
+      parameters?: { retry_after?: number };
+      result?: { audio?: { file_id: string }; document?: { file_id: string }; message_id: number };
+    };
+    if (res.status === 429 || data.error_code === 429)
+      throw Object.assign(Error("Telegram 429"), { payload: { retry_after: data.parameters?.retry_after ?? 1 } });
+    if (!res.ok || !data.ok || !data.result) throw Error(`Telegram sendAudio HTTP ${res.status}`);
+    return {
+      fileId: data.result.audio?.file_id ?? data.result.document?.file_id ?? "",
+      messageId: data.result.message_id,
+    };
+  });
 }

@@ -2,6 +2,7 @@
  * на lossless-запрос = деградация, проверка магии до кэша, ресвежение URL, health-проба.
  * Без сети: fake lib / fake http / fake sender. */
 import { strict as assert } from "node:assert";
+import { writeFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { test } from "node:test";
 import { Client as LibClient } from "@dvxch/yandex-music";
@@ -155,7 +156,11 @@ function mkCache(
         state.saved.push(a);
       },
     } as unknown as CacheDb,
-    { downloadAudio: download } as unknown as HttpClient,
+    {
+      downloadAudio: download,
+      downloadAudioFile: async (url: string, path: string, signal: AbortSignal, limit: number) =>
+        writeFile(path, await download(url, 3, signal, limit)),
+    } as unknown as HttpClient,
     {
       addMetadata: async (b: Buffer) => {
         state.tagged++;
@@ -208,7 +213,8 @@ test("заниженный битрейт: один переход на один
       ok ? "FID" : null,
     );
     assert.deepEqual(limits, ok ? [HEAVY_TRACK_BYTES, MAX_TRACK_BYTES] : [HEAVY_TRACK_BYTES]);
-    assert.equal(state.tagged, Number(ok));
+    assert.equal(state.tagged, 0);
+    assert.equal(state.sent, Number(ok));
   }
 });
 

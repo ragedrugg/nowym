@@ -4,7 +4,7 @@ import { test } from "node:test";
 import type { Bot } from "gramio";
 import type { HttpClient } from "../src/infra/http.ts";
 import type { DownloadConcurrency } from "../src/infra/queue.ts";
-import { AlbumService } from "../src/services/albums.ts";
+import { AlbumService, renderProgressBar } from "../src/services/albums.ts";
 import type { CacheService } from "../src/services/cache.ts";
 import type { CacheDb } from "../src/storage/cache.ts";
 import type { UserSettings } from "../src/storage/settings.ts";
@@ -132,8 +132,12 @@ test("альбом: трек > 4.5 ч — «(слишком длинный)», �
   assert.ok(text.includes("t3 (слишком длинный)"), text);
   assert.ok(text.includes("- t2"), text);
   assert.ok(text.includes("1/3"), text);
+  assert.ok(text.includes(renderProgressBar(1, 3)));
   assert.ok(JSON.stringify(last.reply_markup).includes("повторить 1 трек"), JSON.stringify(last.reply_markup));
-  const buf = h.svc.peekRetry(99);
+  const buf = h.svc.peekRetry(1, 99);
+  assert.ok(buf && !("yandex" in buf));
+  assert.equal(buf.albumData.tracks.length, 1);
+  assert.equal(buf.originalTotal, 3);
   assert.deepEqual(
     buf?.tracks.map((x) => x.id),
     ["2"],
@@ -146,5 +150,14 @@ test("альбом: только слишком длинные не удалис
   const last = h.edits.at(-1)!;
   assert.ok(String(last.text).includes("(слишком длинный)"));
   assert.equal(last.reply_markup, undefined);
-  assert.equal(h.svc.peekRetry(99), null);
+  assert.equal(h.svc.peekRetry(1, 99), null);
+});
+
+test("длинный список пропусков помещается в одно сообщение", async () => {
+  const h = harness("best");
+  await h.send(Array.from({ length: 60 }, (_, i) => ({ ...t(String(i), FIVE_HOURS), title: "🎵".repeat(130) })));
+  const text = String(h.edits.at(-1)!.text);
+  assert.ok(text.length < 4096);
+  assert.match(text, /и ещё 45 треков/);
+  assert.ok(text.includes(renderProgressBar(0, 60)));
 });

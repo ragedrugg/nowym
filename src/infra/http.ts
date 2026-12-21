@@ -4,6 +4,8 @@
  *  - request()      — общий keep-alive пул для обложек, api, retrieve;
  *  - downloadAudio() — свежее TCP-соединение на каждый запрос (без keepalive),
  *    CDN яндекса из EU иногда виснет на keepalive. */
+import { createWriteStream } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { Agent, type Dispatcher, interceptors, request } from "undici";
 import { getSettings } from "../settings.ts";
 import { sleep } from "./async.ts";
@@ -143,6 +145,41 @@ export class HttpClient {
     signal?: AbortSignal,
     maxBytes = Number.POSITIVE_INFINITY,
   ): Promise<Buffer> {
+    return this.fetchAudio(url, maxRetries, signal, maxBytes, readBodyLimited);
+  }
+
+  /** destination находится в отдельном временном каталоге, принадлежащем вызывающему. */
+  async downloadAudioFile(url: string, destination: string, signal: AbortSignal, maxBytes: number): Promise<number> {
+    return this.fetchAudio(url, 3, signal, maxBytes, async (body, limit, declared) => {
+      if (declared > limit) {
+        body.destroy();
+        throw new ResponseTooLargeError(declared, limit);
+      }
+      let total = 0;
+      await pipeline(
+        body,
+        async function* (chunks) {
+          for await (const chunk of chunks) {
+            total += chunk.length;
+            if (total > limit) throw new ResponseTooLargeError(total, limit);
+            yield chunk;
+          }
+        },
+        createWriteStream(destination, { mode: 0o600 }),
+        { signal },
+      );
+      if (!total || (Number.isFinite(declared) && total !== declared)) throw Error("Incomplete audio");
+      return total;
+    });
+  }
+
+  private async fetchAudio<T extends Buffer | number>(
+    url: string,
+    maxRetries: number,
+    signal: AbortSignal | undefined,
+    maxBytes: number,
+    consume: (body: HttpResponse["body"], limit: number, declared: number) => Promise<T>,
+  ): Promise<T> {
     let lastError: unknown = null;
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
@@ -169,11 +206,12 @@ export class HttpClient {
           throw new Error(`HTTP ${res.statusCode}`);
         }
         const declared = Number(res.headers["content-length"]);
-        const data = await readBodyLimited(res.body, maxBytes, declared);
+        const data = await consume(res.body, maxBytes, declared);
+        const bytes = typeof data === "number" ? data : data.length;
         if (attempt > 1) {
-          log.info(`аудио скачано ${(data.length / 1024).toFixed(1)} KB (попытка ${attempt}/${maxRetries})`);
+          log.info(`аудио скачано ${(bytes / 1024).toFixed(1)} KB (попытка ${attempt}/${maxRetries})`);
         } else {
-          log.debug(`аудио скачано ${(data.length / 1024).toFixed(1)} KB`);
+          log.debug(`аудио скачано ${(bytes / 1024).toFixed(1)} KB`);
         }
         return data;
       } catch (e) {

@@ -14,6 +14,7 @@ import {
   buildChosenEditPayload,
   DownloadRateLimited,
   downloadLimitGate,
+  lyricQuery,
   parseEffect,
   parseTrackResultId,
   reissueEdit,
@@ -208,7 +209,7 @@ export async function onChosenResult(
   try {
     let searchPhrase = "";
     if (queryText.startsWith('"') || queryText.startsWith("«")) {
-      searchPhrase = queryText.replace(/^["«]+/, "").trim();
+      searchPhrase = lyricQuery(queryText);
     }
 
     const { cached, trackObj, yandex, unavailable } = await resolveTrack(container, token, userId, trackId);
@@ -225,16 +226,18 @@ export async function onChosenResult(
     }
 
     // при сбое Яндекса не выходим: ensureFileId ещё проверит тиры кэша (lossless/economy/эффект)
-    if (trackObj === null && !(cached && cached.is_cached) && !unavailable) {
+    if (!effect && quality === "best" && trackObj === null && !(cached && cached.is_cached) && !unavailable) {
       log.error(`[chosen] трек ${trackId} не найден`);
       // если тикер уже успел написать «качаю...»/«отправляю...» — не оставляем
       // кнопку в этом состоянии навсегда
+      await cancelTicker();
       await safeSetReplyMarkup(bot, inlineMsgId, retryMarkup(trackId));
       return;
     }
 
     if (!(cached && cached.is_cached) && trackObj && trackIsTooLong(trackObj)) {
       log.info(`[chosen] трек ${trackId} длинный — пропускаю`);
+      await cancelTicker();
       await safeSetReplyMarkup(bot, inlineMsgId, progressMarkup(trackId, TOO_LONG_TEXT));
       return;
     }
@@ -265,12 +268,14 @@ export async function onChosenResult(
       log.info(`[chosen] трек ${trackId} уже в кэше user=${userId}`);
       // реальное аудио уже в сообщении (не текст-плейсхолдер) — просто чиним
       // кнопку, если тикер успел подменить её на «качаю...»/«отправляю...»
+      await cancelTicker();
       await safeSetReplyMarkup(bot, inlineMsgId, trackMarkup(trackId, true));
       return;
     }
 
     if (!res.ok) {
       log.error(`[chosen] скачивание не удалось track=${trackId} (${res.kind})`);
+      await cancelTicker();
       await safeSetReplyMarkup(
         bot,
         inlineMsgId,

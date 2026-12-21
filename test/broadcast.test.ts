@@ -153,3 +153,26 @@ test("run() — считает sent/failed/blocked раздельно и чис�
   assert.ok(progressCalls.length > 0); // финальный прогресс отрендерен хотя бы раз
   assert.equal(svc.requestStop(1), false); // run() сам очистил state админа
 });
+
+test("старые кнопки не управляют новым черновиком, сбой БД освобождает рассылку", async () => {
+  const { db } = mkKnownChatsDb([]);
+  db.allChatIds = async () => {
+    throw Error("db down");
+  };
+  const svc = new BroadcastService(
+    db,
+    mkBot(async () => ({})),
+  );
+  svc.startCompose(1);
+  svc.captureContent(1, 1, 77);
+  assert.equal(svc.cancelCompose(1, 76), false);
+  assert.equal(svc.beginSending(1, 76), null);
+  assert.ok(svc.beginSending(1, 77));
+  assert.equal(svc.startCompose(1), false);
+  assert.equal(svc.requestStop(1, 76), false);
+  await assert.rejects(
+    svc.run(1, 1, 77, async () => {}),
+    /db down/,
+  );
+  assert.equal(svc.startCompose(1), true);
+});

@@ -135,17 +135,17 @@ export function albumRetryMarkup(messageId: number, label: string): InlineKeyboa
 }
 
 /** /broadcast: «разослать это N пользователям?» */
-export function broadcastConfirmMarkup(): InlineKeyboard {
+export function broadcastConfirmMarkup(messageId: number): InlineKeyboard {
   const kb = new InlineKeyboard().pattern([2]);
-  dmText(kb, "✅", "✓", ADMIN.btnBroadcast, "broadcast_confirm", "success");
-  dmText(kb, "❌", "✕", ADMIN.btnCancel, "broadcast_cancel", "danger");
+  dmText(kb, "✅", "✓", ADMIN.btnBroadcast, `broadcast_confirm:${messageId}`, "success");
+  dmText(kb, "❌", "✕", ADMIN.btnCancel, `broadcast_cancel:${messageId}`, "danger");
   return kb;
 }
 
 /** кнопка остановки уже идущей рассылки. */
-export function broadcastSendingMarkup(): InlineKeyboard {
+export function broadcastSendingMarkup(messageId: number): InlineKeyboard {
   const kb = new InlineKeyboard();
-  dmText(kb, "⛔", "■", ADMIN.btnStop, "broadcast_stop", "danger");
+  dmText(kb, "⛔", "■", ADMIN.btnStop, `broadcast_stop:${messageId}`, "danger");
   return kb;
 }
 
