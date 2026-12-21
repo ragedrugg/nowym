@@ -85,7 +85,7 @@ export function parseTrackResultId(resultId: string): string | null {
 }
 
 /** InputMediaAudio (file_id) для editMessageMedia. */
-export type AudioEditMedia = { type: "audio"; media: string; caption?: FormattableString };
+export type AudioEditMedia = { type: "audio"; media: string; caption?: FormattableString | string };
 
 /** InputMediaAudio для editMessageMedia + reply_markup под выбранный layout. */
 export function buildChosenEditPayload(args: {

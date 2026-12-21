@@ -88,7 +88,6 @@ test("injectTrackLinkCards: «ncore <ссылка>» карточки не вс�
 });
 
 // ---------- поиск по названию: «карточка + трек» перед каждым треком ----------
-
 test("injectRichSearchCards: при rich_messages перед каждым треком встаёт npr-карточка, альбомы не трогаем", () => {
   // getTrackObject получает id уже без префикса «tm:» (его снимает parseTrackResultId)
   const tracks: Record<string, YaTrack> = { "1": track(1), "2": track(2) };
@@ -99,7 +98,7 @@ test("injectRichSearchCards: при rich_messages перед каждым тре
   const mk = () => [{ id: "1" }, { id: "tm:2" }, { id: "album:9" }] as unknown[];
 
   const rich = mk();
-  injectRichSearchCards(container, trackService, { id: 7 }, { richMessages: true, isPagedSearch: true }, rich);
+  injectRichSearchCards(container, trackService, { id: 7 }, { richMessages: true }, rich);
   assert.deepEqual(
     rich.map(
       (r) =>
@@ -113,12 +112,40 @@ test("injectRichSearchCards: при rich_messages перед каждым тре
   assert.match(String((rich[0] as { id: string }).id), /^npr:7:1:0$/);
 
   const off = mk();
-  injectRichSearchCards(container, trackService, { id: 7 }, { richMessages: false, isPagedSearch: true }, off);
+  injectRichSearchCards(container, trackService, { id: 7 }, { richMessages: false }, off);
   assert.equal(off.length, 3, "настройка выключена — выдача не меняется");
 
-  const notSearch = mk();
-  injectRichSearchCards(container, trackService, { id: 7 }, { richMessages: true, isPagedSearch: false }, notSearch);
-  assert.equal(notSearch.length, 3, "не поиск по названию (ссылка, лирика, эффект, недавнее) — не трогаем");
+  // «цитата + трек»: та же вставка, id с суффиксом фразы, у каждого трека свой
+  const quoted = [{ id: "tm:1" }, { id: "tm:2" }] as unknown[];
+  injectRichSearchCards(container, trackService, { id: 7 }, { richMessages: true, quote: "ла ла" }, quoted);
+  assert.deepEqual(
+    quoted.map((r) => String((r as { id: string }).id).split(":")[0]),
+    ["npr", "tm", "npr", "tm"],
+  );
+  assert.match(String((quoted[0] as { id: string }).id), /^npr:7:1:0:q\d+$/);
+  assert.match(String((quoted[2] as { id: string }).id), /^npr:7:2:0:q\d+$/);
+});
+
+test("injectRichSearchCards: rich-вариант трека уже рядом (что играет, ссылка на трек) — не дублируем", () => {
+  const tracks: Record<string, YaTrack> = { "1": track(1), "2": track(2) };
+  const trackService = { getTrackObject: (id: string) => tracks[id] ?? null } as never;
+  const container = { botUsername: "nowymbot" } as never;
+  const mk = () => ["npr:7:1:0", "npc:7:1:0", "tm:1", "tm:2"].map((id) => ({ id }));
+  const r = mk();
+  injectRichSearchCards(container, trackService, { id: 7 }, { richMessages: true }, r);
+  assert.deepEqual(
+    r.map((x) => (x as { id: string }).id),
+    ["npr:7:1:0", "npc:7:1:0", "tm:1", "npr:7:2:0", "tm:2"],
+    "первому треку rich уже есть, второй получает свой",
+  );
+
+  // последовательные страницы «недавнего» — тоже единый вид
+  const recent = ["tm:2", "tm:1"].map((id) => ({ id }));
+  injectRichSearchCards(container, trackService, { id: 7 }, { richMessages: true }, recent);
+  assert.deepEqual(
+    recent.map((x) => String((x as { id: string }).id).split(":")[0]),
+    ["npr", "tm", "npr", "tm"],
+  );
 });
 
 // ---------- 2. лимитер: кэшированное не тратит ----------

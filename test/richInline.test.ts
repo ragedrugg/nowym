@@ -3,9 +3,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TelegramError } from "gramio";
 import type { Container } from "../src/bot/container.ts";
-import { buildEmptyResults, chosenRichCardTrack, onChosenResult } from "../src/bot/handlers/inline/index.ts";
+import {
+  buildEmptyResults,
+  chosenRichCardTrack,
+  onChosenResult,
+  registerInline,
+} from "../src/bot/handlers/inline/index.ts";
 import { buildRichNowPlayingResult } from "../src/bot/handlers/inlineCard.ts";
 import { tooOftenButton } from "../src/bot/texts.ts";
+import { getSettings } from "../src/settings.ts";
 import { YandexUnavailableError } from "../src/yandex/client.ts";
 import type { YaTrack } from "../src/yandex/types.ts";
 
@@ -83,6 +89,27 @@ test("buildEmptyResults: rich ON, ничего не играет: без изм�
   const { container, trackService } = mkQueryFixture(false);
   const r = await buildEmptyResults(container, trackService, { id: 1 }, { ...base, richMessages: true });
   assert.deepEqual(ids(r), []);
+});
+
+test("buildEmptyResults: rich ON — перед каждым аудио «недавнего» тоже «карточка + трек», дубль текущего уходит", async () => {
+  const { container } = mkQueryFixture(true);
+  const tracks: Record<string, YaTrack> = { "777": track(777), "778": track(778) };
+  let pageSize = 0;
+  const trackService = {
+    cacheTrackObject() {},
+    createInlineResultFromTrack: async () => ({ id: "tm:777" }),
+    recentResultsPaged: async (_offset: string, size: number) => {
+      pageSize = size;
+      return { results: [{ id: "tm:777" }, { id: "tm:778" }], nextOffset: "" };
+    },
+    getTrackObject: (id: string) => tracks[id] ?? null,
+  } as never;
+  const r = await buildEmptyResults(container, trackService, { id: 1 }, { ...base, richMessages: true });
+  assert.deepEqual(ids(r), ["npr:1:777:61", "tm:777", "npc:1:777:61", "npr:1:778:0", "tm:778"]);
+  assert.equal(pageSize, Math.min(getSettings().MAX_SEARCH_RESULTS, 23), "3 + 2×23 = 49 ≤ 50");
+
+  const off = await buildEmptyResults(container, trackService, { id: 1 }, { ...base, richMessages: false });
+  assert.deepEqual(ids(off), ["tm:777", "npc:1:777:61", "tm:778"], "OFF — прежний вывод");
 });
 
 // --- chosen ---
@@ -216,6 +243,24 @@ test("chosen npr: и карточка, и трек не вышли: retry-раз
   assert.ok(JSON.stringify(kb.params.reply_markup).includes("load:777"));
 });
 
+test("chosen «цитата + трек»: rich упал → трек с цитатой в подписи (трек важнее карточки), кнопка «загрузить снова» не нужна", async () => {
+  const { container } = mkChosenContainer();
+  const id = (
+    buildRichNowPlayingResult(container, track(), { progress_ms: 0 }, { id: 1 }, true, "ла ла") as { id: string }
+  ).id;
+  const { bot, calls } = mkBot({ failEditText: true });
+  await chosenRichCardTrack(bot, container, id, "IM", 1);
+  await new Promise((r) => setImmediate(r));
+  const media = calls.find((c) => c.method === "editMessageMedia")!.params.media as { type: string; caption?: unknown };
+  assert.equal(media.type, "audio");
+  assert.ok(JSON.stringify(media.caption).includes("ла ла"));
+  assert.equal(
+    calls.some((c) => c.method === "editMessageReplyMarkup"),
+    false,
+    "трек ушёл — повтора не предлагаем",
+  );
+});
+
 test("onChosenResult npr: владелец пишется в inlineOwners, идёт rich-ветка, не npc-карточка", async () => {
   const { container, owners, renders } = mkChosenContainer();
   const { bot, calls } = mkBot();
@@ -245,4 +290,86 @@ test("chosen npr: сбой Яндекса (strict getTrackById), трек в к�
   const edit = calls.find((x) => x.method === "editMessageText")!;
   const blocks = (edit.params.rich_message as { blocks: { audio?: { media: string } }[] }).blocks;
   assert.equal(blocks[1]!.audio!.media, "FID");
+});
+
+// --- единый вид выдачи при rich: onInlineQuery целиком ---
+
+function mkQueryHarness() {
+  let inlineHandler!: (ctx: unknown) => Promise<void>;
+  const bot = {
+    inlineQuery: (_re: RegExp, fn: (ctx: unknown) => Promise<void>) => {
+      inlineHandler = fn;
+    },
+    chosenInlineResult: () => undefined,
+    callbackQuery: () => undefined,
+  };
+  const calls: { paged: number[]; plain: (number | undefined)[] } = { paged: [], plain: [] };
+  const tracks: Record<string, YaTrack> = { "1": track(1), "2": track(2) };
+  const trackService = {
+    cacheTrackObject() {},
+    getTrackObject: (id: string) => tracks[id] ?? null,
+    searchTracksPaged: async (_q: string, _o: string, pageSize: number) => {
+      calls.paged.push(pageSize);
+      return { results: [{ id: "tm:1" }, { id: "tm:2" }], nextOffset: "" };
+    },
+    searchAndCreateResults: async (_q: string, maxResults: number | undefined) => {
+      calls.plain.push(maxResults);
+      return [{ id: "tm:1" }];
+    },
+  };
+  const container = {
+    botUsername: "nowymbot",
+    inlineLimiter: { check: () => [true, 3] as [boolean, number] },
+    resolveToken: async () => "tok",
+    getUserSettings: async () => ({
+      track_layout: "button",
+      track_send_mode: "audio",
+      card_layout: "button",
+      rich_messages: true,
+    }),
+    getTrackService: async () => trackService,
+    npWatcher: null,
+    trackCache: new Map<string, unknown>(),
+    inlineOwners: new Map<string, number>(),
+    inlineEffects: new Map<string, string>(),
+  } as unknown as Container;
+  registerInline(bot as never, container);
+  const run = async (query: string) => {
+    let out: unknown[] = [];
+    await inlineHandler({
+      from: { id: 1 },
+      query,
+      answer: async (results: unknown[]) => {
+        out = results;
+        return true;
+      },
+    });
+    return out.map((x) => String((x as { id: string }).id));
+  };
+  return { run, calls };
+}
+
+test("onInlineQuery rich ON, поиск по названию: страница 24, перед каждым аудио «карточка + трек»", async () => {
+  const h = mkQueryHarness();
+  const ids = await h.run("abc");
+  assert.deepEqual(h.calls.paged, [Math.min(getSettings().MAX_SEARCH_RESULTS, 24)], "24×2 + 2 альбома = 50");
+  assert.deepEqual(
+    ids.map((id) => id.split(":")[0]),
+    ["npr", "tm", "npr", "tm"],
+  );
+});
+
+test("onInlineQuery rich ON, поиск по цитате: «цитата + трек» + аудио + карточка с текстом; размер выдачи прежний", async () => {
+  const h = mkQueryHarness();
+  const ids = await h.run('"ла ла"');
+  assert.deepEqual(h.calls.plain, [undefined], "страницу лирик-поиска не раздували");
+  assert.match(ids[0]!, /^npr:1:1:0:q\d+$/);
+  assert.equal(ids[1], "tm:1");
+  assert.ok(ids[2]?.startsWith("lyc:1:1:"), "карточка с текстом остаётся для старых клиентов");
+  assert.equal(ids.length, 3, " rich-вариант одного трека не дублируется");
+});
+
+test("onInlineQuery rich ON, «ncore …»: трек с эффектом — другой файл, rich-варианта нет", async () => {
+  const h = mkQueryHarness();
+  assert.deepEqual(await h.run("ncore https://music.yandex.ru/track/42"), ["tm:1"]);
 });

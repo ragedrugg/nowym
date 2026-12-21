@@ -78,7 +78,7 @@ export async function safeEditMedia(bot: Bot, target: EditTarget, media: unknown
     await bot.api.editMessageMedia({ ...targetParams(target), media, ...markupParam(markup) } as never);
   } catch (e) {
     if (isBenign(e)) {
-      log.info("[safeEditMedia] уже актуально (not modified)");
+      log.info(`[safeEditMedia] ожидаемая гонка: ${e}`);
       return;
     }
     throw e;
