@@ -4,7 +4,6 @@ import { type AudioQuality, findBestLyricsLine, formatTrackBasics, trackIsTooLon
 import type { Container } from "../../container.ts";
 import { progressMarkup, retryMarkup, trackMarkup } from "../../markup.ts";
 import { errText, type RichAudio } from "../../richMessage.ts";
-import { adoptInlineResult, richChosenWithoutId } from "../../richUi.ts";
 import { safeEditMedia, safeSetReplyMarkup } from "../../safeApi.ts";
 import { BTN_DOWNLOADING, BTN_SENDING, LOGIN_FIRST, TOO_LONG_TEXT, tooOftenButton, YANDEX_DOWN } from "../../texts.ts";
 import type { ApiBot } from "../../types.ts";
@@ -161,6 +160,8 @@ export async function onChosenResult(
   const resultId = ctx.resultId;
   const inlineMsgId = ctx.inlineMessageId ?? null;
   log.debug(`[chosen] user=${userId} result=${resultId}`);
+  // кнопки выдачи, которую бот потом правит, всегда обычная inline-клавиатура: rich-кнопки
+  // не дают inline_message_id (richUi.ts, INLINE_RICH_RESULTS)
 
   const queryText = (ctx.query ?? "").trim();
   const effect = parseEffect(queryText);
@@ -170,10 +171,6 @@ export async function onChosenResult(
   if (inlineMsgId) {
     container.inlineOwners.set(inlineMsgId, userId);
     if (effect) container.inlineEffects.set(inlineMsgId, effect.tier);
-    // сообщение rich (кнопки блоком) — запоминаем его содержимое для правки только кнопок
-    adoptInlineResult(resultId, inlineMsgId);
-  } else {
-    richChosenWithoutId(resultId);
   }
 
   // альбом/плейлист — article со ссылкой на бота, качать на chosen нечего

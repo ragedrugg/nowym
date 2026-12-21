@@ -19,7 +19,6 @@ import type { NowPlayingWatcher } from "../services/nowPlayingWatcher.ts";
 import { type InlineResult, SearchService } from "../services/search.ts";
 import { getSettings } from "../settings.ts";
 import { CacheDb } from "../storage/cache.ts";
-import { BotFlagsDb } from "../storage/flags.ts";
 import { KnownChatsDb } from "../storage/knownChats.ts";
 import { closeAll as closeDbPools, initializeAll } from "../storage/pool.ts";
 import { SettingsDb, type UserSettings } from "../storage/settings.ts";
@@ -27,7 +26,6 @@ import { UsersDb } from "../storage/users.ts";
 import { TaggingService } from "../tagging/service.ts";
 import { type YandexClient, YandexClientFactory } from "../yandex/client.ts";
 import type { MenuDialogs } from "./dialogs.ts";
-import { inlineRichButtonsOff, RICH_INLINE_OFF_FLAG, RICH_INLINE_OFF_TTL_MS, richInlineRollback } from "./richUi.ts";
 import { ChannelSender } from "./telegramSender.ts";
 import type { ApiBot } from "./types.ts";
 
@@ -62,7 +60,6 @@ export class Container {
   cacheDb!: CacheDb;
   settingsDb!: SettingsDb;
   knownChatsDb!: KnownChatsDb;
-  botFlagsDb!: BotFlagsDb;
   userSettingsCache!: TTLCache<UserSettings>;
   npWatcher: NowPlayingWatcher | null = null;
   authService!: AuthService;
@@ -126,23 +123,10 @@ export class Container {
     this.cacheDb = new CacheDb();
     this.settingsDb = new SettingsDb();
     this.knownChatsDb = new KnownChatsDb();
-    this.botFlagsDb = new BotFlagsDb();
     await this.usersDb.initSchema();
     await this.cacheDb.initSchema();
     await this.settingsDb.initSchema();
     await this.knownChatsDb.initSchema();
-    await this.botFlagsDb.initSchema();
-    // rich-кнопки inline-выдачи, откатанные в прошлый запуск, не пробуем заново, пока
-    // флаг не протух; новый откат пишем туда же. Чтение/запись не должны ронять старт
-    try {
-      if ((await this.botFlagsDb.get(RICH_INLINE_OFF_FLAG, RICH_INLINE_OFF_TTL_MS)) !== null) {
-        inlineRichButtonsOff();
-        log.warning("[rich] rich-кнопки inline-выдачи отключены прошлым запуском (см. bot_flags)");
-      }
-    } catch (e) {
-      log.warning(`[rich] флаг inline-кнопок не прочитан: ${e}`);
-    }
-    richInlineRollback(() => this.botFlagsDb.set(RICH_INLINE_OFF_FLAG, "1"));
     // идемпотентно: подхватывает уже залогиненных юзеров как «известные чаты»,
     // чтобы рассылка сразу видела их, а не только тех, кто напишет боту заново.
     await this.knownChatsDb.backfillFromUserCredentials();
