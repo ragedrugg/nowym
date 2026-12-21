@@ -6,7 +6,7 @@
  * long-polling: buildBot() + resolveIconSet + registerCommands + deleteWebhook +
  * @yaebal/runner через watchedRunnerBot(PollingWatchdog). Контейнер — без Postgres/Redis:
  * БД-слой заглушен в памяти, кэши и лимитеры настоящие. Через getUpdates уходят:
- *   /start → меню (sendMessage с dlg-кнопками);
+ *   /start → меню (sendRichMessage с dlg-кнопками);
  *   inline_query без токена → answerInlineQuery «войти» (is_personal, cache_time ≤ 3);
  *   inline_query с токеном → кэшированное аудио с ♥-клавиатурой;
  *   chosen_inline_result «tm:42» → editMessageMedia по inline_message_id;
@@ -89,6 +89,7 @@ const server = createServer((req, res) => {
       }
       case "getStickerSet":
         return ok({ name: "set", title: "set", sticker_type: "custom_emoji", stickers: [] });
+      case "sendRichMessage":
       case "sendMessage":
         return ok({
           message_id: nextMessageId++,
@@ -268,7 +269,8 @@ push({
     entities: [{ type: "bot_command", offset: 0, length: 6 }],
   },
 });
-const menu = await waitFor((c) => c.method === "sendMessage" && c.params.chat_id === USER.id, "/start → sendMessage");
+const menu = await waitFor((c) => c.method === "sendRichMessage" && c.params.chat_id === USER.id, "/start → sendRichMessage");
+check(JSON.stringify(menu?.params.rich_message??{}).includes('"heading"'),"заголовок меню");
 const kb = (menu?.params.reply_markup as { inline_keyboard?: { text: string; callback_data?: string }[][] } | undefined)
   ?.inline_keyboard;
 check(kb?.flat().every((b) => !b.callback_data || b.callback_data.startsWith("dlg:")), "меню: кнопки morda (dlg:…)");
@@ -322,6 +324,7 @@ const edit = await waitFor(
   "callback → editMessageText того же меню",
 );
 check(edit !== undefined, "меню сменило окно правкой");
+check(JSON.stringify(edit?.params.rich_message??{}).includes('"details"'),"разделы справки");
 await waitFor(
   (c) => c.method === "answerCallbackQuery" && c.params.callback_query_id === "cb-1",
   "callback → answerCallbackQuery",

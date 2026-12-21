@@ -9,6 +9,7 @@ import type { Container } from "./container.ts";
 import { createMenuDialogs, dialogAnswerGate } from "./dialogs.ts";
 import { registerHandlers } from "./handlers/index.ts";
 import { mordaRetry } from "./mordaRetry.ts";
+import { richUiFetch } from "./richUi.ts";
 import type { AppBot } from "./types.ts";
 
 const log = getLogger("bot.app");
@@ -50,7 +51,7 @@ export interface BuildBotOptions {
 
 export function buildBot(o: BuildBotOptions): AppBot {
   const apiRoot = apiRootOf(o.apiBaseUrl ?? "");
-  const base = new Bot(o.token, { ...(apiRoot ? { apiRoot } : {}), ...(o.fetch ? { fetch: o.fetch } : {}) });
+  const base = new Bot(o.token, { ...(apiRoot ? { apiRoot } : {}), fetch: richUiFetch(o.fetch ?? globalThis.fetch) });
 
   // гейт ответов на dlg-кнопки — строго ДО плагина morda (см. dialogAnswerGate)
   base.use(dialogAnswerGate());
