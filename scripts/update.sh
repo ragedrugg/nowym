@@ -125,8 +125,10 @@ else
 fi
 OLD="$(git rev-parse HEAD)"
 
-if [ -n "$(git status --porcelain)" ]; then
-  [ "$FORCE" = 1 ] || { git status --short | head -20 >&2; die "рабочее дерево грязное (git status --porcelain), локальные правки затрутся. Поправьте/закоммитьте или запустите с --force"; }
+# untracked-файлы (бэкапы конфигов и т.п.) fast-forward не трогает и не требует --force;
+# если такой файл столкнётся с входящим из ветки, merge --ff-only сам откажется — дерево не изменится
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  [ "$FORCE" = 1 ] || { git status --short | head -20 >&2; die "рабочее дерево грязное (изменены отслеживаемые файлы), локальные правки затрутся. Поправьте/закоммитьте или запустите с --force"; }
   logerr "ВНИМАНИЕ: дерево грязное, --force: локальные правки будут затёрты"
 fi
 if [ "$OLD" = "$TARGET" ] && [ "$FORCE" = 0 ]; then
